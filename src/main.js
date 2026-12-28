@@ -194,9 +194,27 @@ async function bootstrap() {
 
   navigate('capture');
 
-  // Register scope-relative Service Worker for full offline PWA support on Android & iOS
+  // Register scope-relative Service Worker with updateViaCache:'none' so mobile PWAs auto-update cleanly
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloadedForUpdate = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloadedForUpdate) {
+        reloadedForUpdate = true;
+        window.location.reload();
+      }
+    });
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            reg.update().catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
   }
 }
 

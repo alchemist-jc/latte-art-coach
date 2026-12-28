@@ -1,4 +1,4 @@
-const CACHE_NAME = 'latte-coach-v6';
+const CACHE_NAME = 'latte-coach-v7';
 const RELATIVE_ASSETS = [
   './',
   './index.html',
@@ -16,7 +16,11 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(RELATIVE_ASSETS.map((p) => new URL(p, base).toString())))
+      .then((cache) =>
+        cache.addAll(
+          RELATIVE_ASSETS.map((p) => new Request(new URL(p, base).toString(), { cache: 'no-cache' }))
+        )
+      )
       .catch(() => {})
   );
   self.skipWaiting();
@@ -38,9 +42,14 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.includes('/api/')) return;
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML/JS/CSS, cache-fallback for complete offline PWA operation
+  const isHtmlNav =
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('/') ||
+    url.pathname.endsWith('.html');
+
+  // Network-first (bypassing browser HTTP cache on HTML navigations), cache-fallback for full offline PWA operation
   event.respondWith(
-    fetch(request)
+    (isHtmlNav ? fetch(request.url, { cache: 'no-store' }) : fetch(request))
       .then((response) => {
         if (response && response.status === 200) {
           const clone = response.clone();
@@ -48,6 +57,14 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(request))
+      .catch(() =>
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (isHtmlNav) {
+            return caches.match(new URL('./index.html', self.registration.scope).toString());
+          }
+          return undefined;
+        })
+      )
   );
 });

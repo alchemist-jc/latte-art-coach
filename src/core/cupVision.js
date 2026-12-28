@@ -56,8 +56,13 @@ export function rgbToHsvSat(r, g, b) {
 /**
  * Downsample RGBA buffer cleanly with box filtering to max dimension `maxDim`.
  */
-export function downsampleRgba(rgba, srcW, srcH, maxDim = 144) {
-  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+export function downsampleRgba(rgba, srcW, srcH, maxDim = 144, targetMinDim = 0) {
+  let scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+  if (targetMinDim > 0) {
+    const maxCap = Math.max(maxDim, Math.round(maxDim * 1.56));
+    const minDimScale = Math.min(targetMinDim / Math.min(srcW, srcH), maxCap / Math.max(srcW, srcH));
+    scale = Math.min(1, Math.max(scale, minDimScale));
+  }
   const dstW = Math.max(32, Math.round(srcW * scale));
   const dstH = Math.max(32, Math.round(srcH * scale));
   const out = new Uint8ClampedArray(dstW * dstH * 4);
@@ -230,7 +235,7 @@ export function normalizeEllipse(ell) {
  * Verified 16/16 pixel-tight across white-on-wood, white-on-stone, black-on-wood, blue, and 22-deg terracotta cups!
  */
 export function detectCupEllipse(rgba, srcW, srcH) {
-  const ds = downsampleRgba(rgba, srcW, srcH, 144);
+  const ds = downsampleRgba(rgba, srcW, srcH, 144, 136);
   const W = ds.width;
   const H = ds.height;
   const d = ds.data;
@@ -359,8 +364,14 @@ export function detectCupEllipse(rgba, srcW, srcH) {
     let brightOutVotes = 0;
     let darkOutVotes = 0;
 
-    const inPx = clamp(Math.min(rx, ry) * 0.09, 2.2, 5.0);
-    const inPx2 = clamp(Math.min(rx, ry) * 0.20, 4.5, 10.5);
+    const rMin = Math.min(rx, ry);
+    const inPx = clamp(rMin * 0.085, 1.8, 4.8);
+    const inPx2 = clamp(rMin * 0.19, 4.0, 10.0);
+    const offs = [
+      clamp(rMin * 0.042, 1.05, 1.8),
+      clamp(rMin * 0.082, 2.0, 3.2),
+      clamp(rMin * 0.130, 3.2, 4.8)
+    ];
 
     for (let i = 0; i < nAng; i++) {
       const ca = trig.ct[i];
@@ -410,8 +421,8 @@ export function detectCupEllipse(rgba, srcW, srcH) {
 
       let bestGrad = 0;
       for (let sh = -1; sh <= 1; sh++) {
-        const sx = Math.round(ex + nx * sh * 1.2);
-        const sy = Math.round(ey + ny * sh * 1.2);
+        const sx = Math.round(ex + nx * sh * 1.1);
+        const sy = Math.round(ey + ny * sh * 1.1);
         if (sx >= 1 && sx < W - 1 && sy >= 1 && sy < H - 1) {
           const sp = sy * W + sx;
           const gL = Math.abs(gxL[sp] * nx + gyL[sp] * ny);
@@ -425,7 +436,6 @@ export function detectCupEllipse(rgba, srcW, srcH) {
       let bestStep = 0;
       let bestLipNonCrema = 0;
       let bestSignedDL = 0;
-      const offs = [1.8, 3.2, 4.8];
       for (let oi = 0; oi < 3; oi++) {
         const ox = Math.round(ex + nx * offs[oi]);
         const oy = Math.round(ey + ny * offs[oi]);
@@ -695,14 +705,85 @@ export function detectCupEllipse(rgba, srcW, srcH) {
     }
   }
 
-  // --- Stage 2: Consensus-Polarity Sub-Pixel Radial Snapping + Huber IRLS Ellipse Fit ---
-  let cur = normalizeEllipse(bestStage1);
+  // --- Stage 2: Full-Resolution Tangent-Smoothed Sub-Pixel Radial Snapping + Huber IRLS ---
+  // Operates directly on srcW x srcH (typically 360..640px) so razor-thin foreshortened top
+  // ceramic rims (3-6px wide in source, <1px wide after 144px downsampling) stay crystal clear
+  // and NEVER pull the top arc inward or overshoot onto warm wood tables.
+  const sx = ds.scaleX;
+  const sy = ds.scaleY;
+  const avgS = 0.5 * (sx + sy);
+  const minSrc = Math.min(srcW, srcH);
+
+  let curHr = normalizeEllipse({
+    cx: bestStage1.cx * sx,
+    cy: bestStage1.cy * sy,
+    rx: bestStage1.rx * avgS,
+    ry: bestStage1.ry * avgS,
+    phi: bestStage1.phi
+  });
   let rimPolarity = 0;
 
-  for (let round = 0; round < 2; round++) {
-    const M = 96;
-    const cphi = Math.cos(cur.phi);
-    const sphi = Math.sin(cur.phi);
+  // Reusable scratch buffers to avoid GC churn inside Stage 2 ray loops
+  let sR = 0;
+  let sG = 0;
+  let sB = 0;
+  const sampleTangentRgb = (fx, fy, tx, ty, tOff) => {
+    const sample1 = (px, py, wt) => {
+      const x0 = px <= 0 ? 0 : px >= srcW - 1 ? srcW - 1 : px | 0;
+      const y0 = py <= 0 ? 0 : py >= srcH - 1 ? srcH - 1 : py | 0;
+      const x1 = x0 + 1 < srcW ? x0 + 1 : srcW - 1;
+      const y1 = y0 + 1 < srcH ? y0 + 1 : srcH - 1;
+      const wx = px <= 0 ? 0 : px >= srcW - 1 ? 0 : px - x0;
+      const wy = py <= 0 ? 0 : py >= srcH - 1 ? 0 : py - y0;
+      const i00 = (y0 * srcW + x0) * 4;
+      const i10 = (y0 * srcW + x1) * 4;
+      const i01 = (y1 * srcW + x0) * 4;
+      const i11 = (y1 * srcW + x1) * 4;
+      const w00 = (1 - wx) * (1 - wy) * wt;
+      const w10 = wx * (1 - wy) * wt;
+      const w01 = (1 - wx) * wy * wt;
+      const w11 = wx * wy * wt;
+      sR += rgba[i00] * w00 + rgba[i10] * w10 + rgba[i01] * w01 + rgba[i11] * w11;
+      sG += rgba[i00 + 1] * w00 + rgba[i10 + 1] * w10 + rgba[i01 + 1] * w01 + rgba[i11 + 1] * w11;
+      sB += rgba[i00 + 2] * w00 + rgba[i10 + 2] * w10 + rgba[i01 + 2] * w01 + rgba[i11 + 2] * w11;
+    };
+    sR = 0;
+    sG = 0;
+    sB = 0;
+    sample1(fx, fy, 0.5);
+    sample1(fx - tx * tOff, fy - ty * tOff, 0.25);
+    sample1(fx + tx * tOff, fy + ty * tOff, 0.25);
+  };
+
+  const classifyCremaFoam = (r, g, b, lum) => {
+    const warmth = r - b;
+    const max = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+    const sh = max > 0 ? (max - min) / max : 0;
+    let cr = 0;
+    if (lum >= 28 && lum <= 228 && warmth >= 14 && max > min) {
+      const hsl = rgbToHsl(r, g, b);
+      if (hsl.h >= 10 && hsl.h <= 54 && hsl.s >= 0.22 && lum >= 36 && lum <= 220 && warmth >= 22) {
+        cr = 1.0;
+      } else if (hsl.h >= 10 && hsl.h <= 56 && hsl.s >= 0.14) {
+        cr = 0.5;
+      }
+    }
+    const fm = lum >= 166 && sh <= 0.28 && warmth >= -12 ? 1.0 : 0.0;
+    return { cr, fm };
+  };
+
+  const roundConfigs = [
+    { fMin: 0.89, fMax: 1.181, fStep: 0.011, priorW: 0.80 },
+    { fMin: 0.92, fMax: 1.121, fStep: 0.008, priorW: 1.10 },
+    { fMin: 0.95, fMax: 1.061, fStep: 0.005, priorW: 1.35 }
+  ];
+
+  for (let round = 0; round < roundConfigs.length; round++) {
+    const cfg = roundConfigs[round];
+    const M = 72;
+    const cphi = Math.cos(curHr.phi);
+    const sphi = Math.sin(curHr.phi);
 
     const dLs = [];
     const lipRs = [];
@@ -716,32 +797,64 @@ export function detectCupEllipse(rgba, srcW, srcH) {
       const t = (k / M) * Math.PI * 2;
       const ca = Math.cos(t);
       const sa = Math.sin(t);
-      const ex = cur.cx + cur.rx * ca * cphi - cur.ry * sa * sphi;
-      const ey = cur.cy + cur.rx * ca * sphi + cur.ry * sa * cphi;
-      const nxl = ca / cur.rx;
-      const nyl = sa / cur.ry;
+      const vx = curHr.rx * ca * cphi - curHr.ry * sa * sphi;
+      const vy = curHr.rx * ca * sphi + curHr.ry * sa * cphi;
+      const ex = curHr.cx + vx;
+      const ey = curHr.cy + vy;
+      const rLoc = Math.hypot(vx, vy) || 1;
+      const nxl = ca / curHr.rx;
+      const nyl = sa / curHr.ry;
       const nl = Math.hypot(nxl, nyl) || 1;
       const nx = (nxl / nl) * cphi - (nyl / nl) * sphi;
       const ny = (nxl / nl) * sphi + (nyl / nl) * cphi;
+      const tx = -ny;
+      const ty = nx;
 
-      const ix = Math.round(ex - nx * 3.2);
-      const iy = Math.round(ey - ny * 3.2);
-      const ox = Math.round(ex + nx * 2.8);
-      const oy = Math.round(ey + ny * 2.8);
-      if (ix >= 0 && ix < W && iy >= 0 && iy < H && ox >= 0 && ox < W && oy >= 0 && oy < H) {
-        const ip = iy * W + ix;
-        const op = oy * W + ox;
-        dLs.push(L[op] - L[ip]);
-        lipRs.push(R[op]);
-        lipGs.push(G[op]);
-        lipBs.push(B[op]);
-        inRs.push(R[ip]);
-        inGs.push(G[ip]);
-        inBs.push(B[ip]);
+      const tOff = clamp(rLoc * 0.015, 0.8, 2.2);
+      const inOff = clamp(rLoc * 0.055, 3.0, 9.5);
+      const outOffA = clamp(rLoc * 0.022, 1.5, 4.2);
+      const outOffB = clamp(rLoc * 0.048, 3.2, 8.8);
+
+      const ix = ex - nx * inOff;
+      const iy = ey - ny * inOff;
+      const oxA = ex + nx * outOffA;
+      const oyA = ey + ny * outOffA;
+      const oxB = ex + nx * outOffB;
+      const oyB = ey + ny * outOffB;
+      if (
+        ix < 1 || ix >= srcW - 1 || iy < 1 || iy >= srcH - 1 ||
+        oxA < 1 || oxA >= srcW - 1 || oyA < 1 || oyA >= srcH - 1
+      ) {
+        continue;
       }
+
+      sampleTangentRgb(ix, iy, tx, ty, tOff);
+      const inR = sR, inG = sG, inB = sB, inLum = getLuminance(sR, sG, sB);
+
+      sampleTangentRgb(oxA, oyA, tx, ty, tOff);
+      let outR = sR, outG = sG, outB = sB, outLum = getLuminance(sR, sG, sB);
+      if (oxB >= 1 && oxB < srcW - 1 && oyB >= 1 && oyB < srcH - 1) {
+        const crA = classifyCremaFoam(outR, outG, outB, outLum).cr;
+        const sA = Math.hypot(outR - inR, outG - inG, outB - inB) + (1 - crA) * 45;
+        sampleTangentRgb(oxB, oyB, tx, ty, tOff);
+        const lumB = getLuminance(sR, sG, sB);
+        const crB = classifyCremaFoam(sR, sG, sB, lumB).cr;
+        const sBScore = Math.hypot(sR - inR, sG - inG, sB - inB) + (1 - crB) * 45;
+        if (sBScore > sA * 1.06) {
+          outR = sR; outG = sG; outB = sB; outLum = lumB;
+        }
+      }
+
+      dLs.push(outLum - inLum);
+      lipRs.push(outR);
+      lipGs.push(outG);
+      lipBs.push(outB);
+      inRs.push(inR);
+      inGs.push(inG);
+      inBs.push(inB);
     }
 
-    if (dLs.length < 30) break;
+    if (dLs.length < 24) break;
     const med = (arr) => {
       const s = [...arr].sort((a, b) => a - b);
       return s[s.length >> 1];
@@ -754,62 +867,104 @@ export function detectCupEllipse(rgba, srcW, srcH) {
     const medInG = med(inGs);
     const medInB = med(inBs);
 
-    rimPolarity = medDL > 18 ? 1 : medDL < -18 ? -1 : 0;
+    rimPolarity = medDL > 16 ? 1 : medDL < -16 ? -1 : 0;
 
     const snapped = [];
     for (let k = 0; k < M; k++) {
       const t = (k / M) * Math.PI * 2;
       const ca = Math.cos(t);
       const sa = Math.sin(t);
-      const vx = cur.rx * ca * cphi - cur.ry * sa * sphi;
-      const vy = cur.rx * ca * sphi + cur.ry * sa * cphi;
-      const nxl = ca / cur.rx;
-      const nyl = sa / cur.ry;
+      const vx = curHr.rx * ca * cphi - curHr.ry * sa * sphi;
+      const vy = curHr.rx * ca * sphi + curHr.ry * sa * cphi;
+      const rLoc = Math.hypot(vx, vy) || 1;
+      const nxl = ca / curHr.rx;
+      const nyl = sa / curHr.ry;
       const nl = Math.hypot(nxl, nyl) || 1;
       const nx = (nxl / nl) * cphi - (nyl / nl) * sphi;
       const ny = (nxl / nl) * sphi + (nyl / nl) * cphi;
+      const tx = -ny;
+      const ty = nx;
+
+      const tOff = clamp(rLoc * 0.015, 0.8, 2.2);
+      const gStep = clamp(rLoc * 0.015, 1.2, 2.8);
+      const inOff = clamp(rLoc * 0.055, 3.0, 9.5);
+      const outOffA = clamp(rLoc * 0.020, 1.4, 3.8);
+      const outOffB = clamp(rLoc * 0.044, 3.0, 8.2);
 
       let bestF = 1.0;
       let bestRayScore = -999;
 
-      for (let f = 0.88; f <= 1.121; f += 0.01) {
-        const px = cur.cx + vx * f;
-        const py = cur.cy + vy * f;
-        const bx = Math.round(px);
-        const by = Math.round(py);
-        const ix = Math.round(px - nx * 2.8);
-        const iy = Math.round(py - ny * 2.8);
-        const ox = Math.round(px + nx * 2.4);
-        const oy = Math.round(py + ny * 2.4);
+      for (let f = cfg.fMin; f <= cfg.fMax; f += cfg.fStep) {
+        const px = curHr.cx + vx * f;
+        const py = curHr.cy + vy * f;
+        const ix = px - nx * inOff;
+        const iy = py - ny * inOff;
+        const oxA = px + nx * outOffA;
+        const oyA = py + ny * outOffA;
 
-        if (bx < 1 || bx >= W - 1 || by < 1 || by >= H - 1) continue;
-        if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
-        if (ox < 0 || ox >= W || oy < 0 || oy >= H) continue;
+        if (
+          px < 2 || px >= srcW - 2 || py < 2 || py >= srcH - 2 ||
+          ix < 1 || ix >= srcW - 1 || iy < 1 || iy >= srcH - 1 ||
+          oxA < 1 || oxA >= srcW - 1 || oyA < 1 || oyA >= srcH - 1
+        ) {
+          continue;
+        }
 
-        const bp = by * W + bx;
-        const ip = iy * W + ix;
-        const op = oy * W + ox;
+        sampleTangentRgb(px - nx * gStep, py - ny * gStep, tx, ty, tOff);
+        const mR = sR, mG = sG, mB = sB, mLum = getLuminance(sR, sG, sB);
+        sampleTangentRgb(px + nx * gStep, py + ny * gStep, tx, ty, tOff);
+        const pR = sR, pG = sG, pB = sB, pLum = getLuminance(sR, sG, sB);
 
-        const signedGL = gxL[bp] * nx + gyL[bp] * ny;
+        const signedGL = pLum - mLum;
         const gL = rimPolarity !== 0 ? Math.max(0, signedGL * rimPolarity) : Math.abs(signedGL);
-        const gC = Math.hypot(gxU[bp] * nx + gyU[bp] * ny, gxV[bp] * nx + gyV[bp] * ny);
+        const dU = (pR - pG) - (mR - mG);
+        const dV = (0.5 * (pR + pG) - pB) - (0.5 * (mR + mG) - mB);
+        const gC = Math.hypot(dU, dV);
         const edgeMag = gL + 0.65 * gC;
 
-        const inMatch = Math.max(crema[ip], foam[ip] * 0.75);
-        const lipDist = Math.hypot(R[op] - medLipR, G[op] - medLipG, B[op] - medLipB);
-        const lipMatch = Math.max(0, 1 - lipDist / 120);
-        const inColorDist = Math.hypot(R[ip] - medInR, G[ip] - medInG, B[ip] - medInB);
+        sampleTangentRgb(ix, iy, tx, ty, tOff);
+        const inR = sR, inG = sG, inB = sB, inLum = getLuminance(sR, sG, sB);
+        const inCF = classifyCremaFoam(inR, inG, inB, inLum);
+        const inMatch = Math.max(inCF.cr, inCF.fm * 0.72);
+        const inCoolWallPen =
+          (inB - inR >= 10 && inLum >= 95) || (inLum < 42 && inCF.cr < 0.2) ? 1.4 : 0;
+
+        const evalOutAt = (ox, oy, weightBias) => {
+          sampleTangentRgb(ox, oy, tx, ty, tOff);
+          const oR = sR, oG = sG, oB = sB, oLum = getLuminance(sR, sG, sB);
+          const oCr = classifyCremaFoam(oR, oG, oB, oLum).cr;
+          const lipDist = Math.hypot(oR - medLipR, oG - medLipG, oB - medLipB);
+          const lipMatch = Math.max(0, 1 - lipDist / 125);
+          const stepDist = Math.hypot(oR - inR, oG - inG, oB - inB);
+          const lipNonCrema = 1 - oCr;
+          const dLumOut = oLum - inLum;
+          const polGate = rimPolarity === 0 ? 1.0 : dLumOut * rimPolarity >= -8 ? 1.0 : 0.25;
+          return (
+            (Math.min(1.2, stepDist / 65) * 0.78 + lipMatch * 0.72 + lipNonCrema * 0.42) *
+            polGate *
+            weightBias
+          );
+        };
+
+        let outTerm = evalOutAt(oxA, oyA, 1.0);
+        const oxB = px + nx * outOffB;
+        const oyB = py + ny * outOffB;
+        if (oxB >= 1 && oxB < srcW - 1 && oyB >= 1 && oyB < srcH - 1) {
+          const outTermB = evalOutAt(oxB, oyB, 0.94);
+          if (outTermB > outTerm) outTerm = outTermB;
+        }
+
+        const inColorDist = Math.hypot(inR - medInR, inG - medInG, inB - medInB);
         const inColorMatch = Math.max(0, 1 - inColorDist / 140);
-        const stepDist = Math.hypot(R[op] - R[ip], G[op] - G[ip], B[op] - B[ip]);
-        const prior = -Math.abs(f - 1.0) * 1.4;
+        const prior = -Math.abs(f - 1.0) * cfg.priorW;
 
         const sc =
-          Math.min(1.5, edgeMag / 34) * 1.15 +
-          Math.min(1.2, stepDist / 65) * 0.75 +
+          Math.min(1.5, edgeMag / 34) * 1.25 +
+          outTerm +
           inMatch * 0.85 +
-          lipMatch * 0.75 +
-          inColorMatch * 0.35 +
-          prior;
+          inColorMatch * 0.30 +
+          prior -
+          inCoolWallPen;
 
         if (sc > bestRayScore) {
           bestRayScore = sc;
@@ -817,16 +972,16 @@ export function detectCupEllipse(rgba, srcW, srcH) {
         }
       }
 
-      if (bestRayScore > 1.25) {
+      if (bestRayScore > 1.35) {
         snapped.push({
-          x: cur.cx + vx * bestF,
-          y: cur.cy + vy * bestF,
-          w: clamp(bestRayScore - 0.8, 0.2, 3.0)
+          x: curHr.cx + vx * bestF,
+          y: curHr.cy + vy * bestF,
+          w: clamp(bestRayScore - 0.85, 0.2, 3.0)
         });
       }
     }
 
-    if (snapped.length < 32) break;
+    if (snapped.length < 24) break;
 
     let pts = snapped.map((p) => ({ ...p }));
     let fitted = fitWeightedEllipse(pts);
@@ -841,7 +996,7 @@ export function detectCupEllipse(rgba, srcW, srcH) {
         return Math.abs(Math.hypot(ux, uy) - 1.0);
       });
       const sortedR = [...resids].sort((a, b) => a - b);
-      const huberT = Math.max(0.025, sortedR[Math.floor(sortedR.length * 0.65)] || 0.04);
+      const huberT = Math.max(0.022, sortedR[Math.floor(sortedR.length * 0.65)] || 0.04);
       pts = snapped.map((p, idx) => {
         const r = resids[idx];
         const hw = r <= huberT ? 1.0 : (huberT / r) * (huberT / r);
@@ -853,36 +1008,48 @@ export function detectCupEllipse(rgba, srcW, srcH) {
     if (fitted) {
       const normFit = normalizeEllipse(fitted);
       const aspect = normFit.ry / Math.max(1e-3, normFit.rx);
-      const centerJump = Math.hypot(normFit.cx - cur.cx, normFit.cy - cur.cy);
+      const centerJump = Math.hypot(normFit.cx - curHr.cx, normFit.cy - curHr.cy);
       if (
         aspect >= 0.28 &&
-        normFit.rx >= W * 0.14 &&
-        normFit.rx <= W * 0.50 &&
-        centerJump <= minDim * 0.14
+        normFit.rx >= minSrc * 0.14 &&
+        normFit.rx <= Math.max(srcW, srcH) * 0.495 &&
+        normFit.ry <= Math.max(srcW, srcH) * 0.495 &&
+        centerJump <= minSrc * 0.16
       ) {
-        const fitScore = evalEllipse(normFit.cx, normFit.cy, normFit.rx, normFit.ry, normFit.phi, trig64);
-        if (fitScore >= bestStage1.score * 0.94) {
-          cur = normFit;
-          bestStage1 = { ...normFit, score: Math.max(bestStage1.score, fitScore) };
+        const fitScore = evalEllipse(
+          normFit.cx / sx,
+          normFit.cy / sy,
+          normFit.rx / avgS,
+          normFit.ry / avgS,
+          normFit.phi,
+          trig64
+        );
+        if (fitScore >= bestStage1.score * 0.85) {
+          curHr = normFit;
+          bestStage1 = {
+            cx: normFit.cx / sx,
+            cy: normFit.cy / sy,
+            rx: normFit.rx / avgS,
+            ry: normFit.ry / avgS,
+            phi: normFit.phi,
+            score: Math.max(bestStage1.score, fitScore)
+          };
         }
       }
     }
   }
 
-  const sx = ds.scaleX;
-  const sy = ds.scaleY;
-  const avgS = 0.5 * (sx + sy);
-  const cxPx = clamp(cur.cx * sx, srcW * 0.14, srcW * 0.86);
-  const cyPx = clamp(cur.cy * sy, srcH * 0.14, srcH * 0.86);
-  const rxPx = clamp(cur.rx * avgS, Math.min(srcW, srcH) * 0.14, Math.max(srcW, srcH) * 0.495);
-  const ryPx = clamp(cur.ry * avgS, Math.min(srcW, srcH) * 0.08, Math.max(srcW, srcH) * 0.495);
+  const cxPx = clamp(curHr.cx, srcW * 0.14, srcW * 0.86);
+  const cyPx = clamp(curHr.cy, srcH * 0.14, srcH * 0.86);
+  const rxPx = clamp(curHr.rx, minSrc * 0.14, Math.max(srcW, srcH) * 0.495);
+  const ryPx = clamp(curHr.ry, minSrc * 0.08, Math.max(srcW, srcH) * 0.495);
 
   const finalEll = normalizeEllipse({
     cx: cxPx,
     cy: cyPx,
     rx: rxPx,
     ry: ryPx,
-    phi: cur.phi
+    phi: curHr.phi
   });
 
   return {

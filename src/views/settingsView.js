@@ -319,7 +319,7 @@ export function renderSettingsView(container, ctx) {
         <!-- Discreet Version Footer (5 taps unlocks Debug Menu) -->
         <div style="text-align:center;padding:8px 0 4px;">
           <button type="button" class="version-debug-btn" id="btn-version-debug">
-            拉花教练 · v1.6
+            拉花教练 · v1.7
           </button>
         </div>
       </div>

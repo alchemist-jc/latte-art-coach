@@ -90,8 +90,8 @@ function buildSmartCropAndRemap(geometry, ellipse, aw, ah, sw, sh) {
   const ryO = ellipse.ry * avgInv;
 
   const minOrig = Math.min(sw, sh);
-  const desiredSide = Math.max(rxO, ryO) * 2.52;
-  const side = clamp(desiredSide, minOrig * 0.72, minOrig);
+  const desiredSide = Math.max(rxO, ryO) * 2.72;
+  const side = clamp(desiredSide, minOrig * 0.76, minOrig);
   const sx = clamp(cxO - side * 0.5, 0, Math.max(0, sw - side));
   const sy = clamp(cyO - side * 0.5, 0, Math.max(0, sh - side));
 
@@ -580,10 +580,19 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
   ctx.save();
 
   // 1. Outer cup inner-lip ELLIPSE guide ring (hugs true coffee rim at any pitch/roll angle!)
+  if (calibrateMode) {
+    // Dark contrast halo underneath so the white dashed ring stays crisp over bright porcelain & foam
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, Math.max(8, rx), Math.max(8, ry), phi, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(26, 16, 10, 0.52)';
+    ctx.lineWidth = 6.5;
+    ctx.setLineDash([]);
+    ctx.stroke();
+  }
   ctx.beginPath();
   ctx.ellipse(cx, cy, Math.max(8, rx), Math.max(8, ry), phi, 0, Math.PI * 2);
-  ctx.strokeStyle = calibrateMode ? '#FFD166' : 'rgba(255, 250, 240, 0.88)';
-  ctx.lineWidth = calibrateMode ? 4 : 3;
+  ctx.strokeStyle = calibrateMode ? '#FFFDF7' : 'rgba(255, 250, 240, 0.90)';
+  ctx.lineWidth = calibrateMode ? 3.8 : 3;
   ctx.setLineDash(calibrateMode ? [10, 6] : [8, 6]);
   ctx.stroke();
 
@@ -615,17 +624,36 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
   ctx.stroke();
 
   if (calibrateMode) {
-    ctx.font = '600 18px "PingFang SC", "Microsoft YaHei", sans-serif';
-    const label = '拖动圆心对准杯口 · 滑块调大小与椭圆角度';
+    // Draw 4 tactile cardinal resize handles on the dashed ellipse perimeter
+    const cphi = Math.cos(phi);
+    const sphi = Math.sin(phi);
+    const handles = [
+      { x: cx + rx * cphi, y: cy + rx * sphi },
+      { x: cx - rx * cphi, y: cy - rx * sphi },
+      { x: cx - ry * sphi, y: cy + ry * cphi },
+      { x: cx + ry * sphi, y: cy - ry * cphi }
+    ];
+    for (const h of handles) {
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, 8.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFDF7';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#A84B28';
+      ctx.stroke();
+    }
+
+    ctx.font = '600 17px "PingFang SC", "Microsoft YaHei", sans-serif';
+    const label = '双指捏合缩放圆环 · 单指拖圆心或四边圆点';
     const tw = ctx.measureText(label).width;
-    const w = tw + 28;
-    const x = Math.max(12, (size - w) / 2);
+    const w = tw + 26;
+    const x = Math.max(10, (size - w) / 2);
     ctx.fillStyle = 'rgba(35, 22, 15, 0.88)';
-    roundRect(ctx, x, 18, w, 38, 19);
+    roundRect(ctx, x, 16, w, 38, 19);
     ctx.fill();
     ctx.fillStyle = '#FFD166';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, x + 14, 38);
+    ctx.fillText(label, x + 13, 36);
     ctx.restore();
     return;
   }

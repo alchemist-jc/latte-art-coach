@@ -231,6 +231,10 @@ export function mountReportView(container, options) {
               </div>
             </div>
 
+            <div id="cup-pinch-hint" style="display:${stageMode === 'cup' ? 'flex' : 'none'};align-items:center;justify-content:space-between;margin-top:8px;padding:0 2px;font-size:12px;color:var(--ink-muted);">
+              <span>🤏 双指在图上捏合可直接缩放白色杯口圈</span>
+            </div>
+
             <!-- Auto-Detected Pattern Bar + 1-Tap Manual Override -->
             <div class="pattern-bar" id="pattern-detect-bar">
               <span style="font-size:var(--text-sm);color:var(--ink-secondary);font-weight:600;">
@@ -253,18 +257,21 @@ export function mountReportView(container, options) {
               ).join('')}
             </div>
 
-            <!-- Optional 1-finger Elliptical Cup Alignment Bar -->
+            <!-- Interactive Two-Finger Pinch & Single-Finger Elliptical Cup Alignment Bar -->
             <div id="calibrate-controls" style="display:none;margin-top:12px;padding:12px;border-radius:var(--radius-sm);background:var(--bg-warm-tint);border:1px solid var(--border-subtle);" class="stack-sm">
+              <div style="font-size:var(--text-xs);color:var(--accent);font-weight:700;">
+                🤏 双指捏合调大小 · 单指拖动圆心或四边圆点微调
+              </div>
               <div class="row-between" style="font-size:var(--text-xs);color:var(--ink-secondary);">
-                <span>拖动照片移动圆心 · 杯口宽度：</span>
+                <span>杯口圆环大小：</span>
                 <strong id="cal-radius-val">${Math.round(draftCup.rx * 100)}%</strong>
               </div>
-              <input type="range" id="cal-radius-slider" min="18" max="49" step="1" value="${Math.round(draftCup.rx * 100)}" style="width:100%;accent-color:var(--accent);" />
+              <input type="range" id="cal-radius-slider" min="15" max="49" step="1" value="${Math.round(draftCup.rx * 100)}" style="width:100%;accent-color:var(--accent);" />
               <div class="row-between" style="font-size:var(--text-xs);color:var(--ink-secondary);">
                 <span>俯拍扁平度（100% 为正俯拍正圆）：</span>
                 <strong id="cal-aspect-val">${Math.round((draftCup.ry / Math.max(0.01, draftCup.rx)) * 100)}%</strong>
               </div>
-              <input type="range" id="cal-aspect-slider" min="35" max="100" step="1" value="${Math.round((draftCup.ry / Math.max(0.01, draftCup.rx)) * 100)}" style="width:100%;accent-color:var(--accent);" />
+              <input type="range" id="cal-aspect-slider" min="30" max="100" step="1" value="${Math.round((draftCup.ry / Math.max(0.01, draftCup.rx)) * 100)}" style="width:100%;accent-color:var(--accent);" />
               <div style="display:flex;gap:8px;">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-apply-calibrate" style="flex:1;">按新杯口重算评分</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-calibrate">取消</button>
@@ -449,8 +456,12 @@ export function mountReportView(container, options) {
   const btnModeVideo = container.querySelector('#seg-mode-video');
   const btnModeCup = container.querySelector('#seg-mode-cup');
 
+  const cupPinchHint = container.querySelector('#cup-pinch-hint');
   if (overlayWrap && stageMode !== 'cup') {
     overlayWrap.style.display = 'none';
+  }
+  if (cupPinchHint && stageMode !== 'cup') {
+    cupPinchHint.style.display = 'none';
   }
 
   const setStageMode = (mode) => {
@@ -459,8 +470,9 @@ export function mountReportView(container, options) {
     if (cupCanvas) cupCanvas.style.display = mode === 'cup' ? '' : 'none';
     if (overlayWrap) overlayWrap.style.display = mode === 'cup' ? 'flex' : 'none';
     if (mode !== 'cup' && calibrateMode) {
-      calibrateMode = false;
-      if (calibrateBox) calibrateBox.style.display = 'none';
+      setCalibrateMode(false);
+    } else if (cupPinchHint) {
+      cupPinchHint.style.display = mode === 'cup' && !calibrateMode ? 'flex' : 'none';
     }
     btnModeVideo?.classList.toggle('active', mode === 'video');
     btnModeCup?.classList.toggle('active', mode === 'cup');
@@ -515,24 +527,47 @@ export function mountReportView(container, options) {
     });
   });
 
-  // Manual 1-finger Elliptical Cup Calibrator
+  // Interactive Two-Finger Pinch & Single-Finger Elliptical Cup Calibrator
   const btnCalibrate = container.querySelector('#btn-toggle-calibrate');
   const calSlider = container.querySelector('#cal-radius-slider');
   const calRadiusVal = container.querySelector('#cal-radius-val');
   const calAspectSlider = container.querySelector('#cal-aspect-slider');
   const calAspectVal = container.querySelector('#cal-aspect-val');
 
-  const setCalibrateMode = (enabled) => {
+  const clampVal = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  const syncCalibrateSliders = () => {
+    const rxPct = Math.round(clampVal(draftCup.rx, 0.15, 0.49) * 100);
+    const arPct = Math.round(clampVal(draftCup.ry / Math.max(0.01, draftCup.rx), 0.30, 1.0) * 100);
+    if (calSlider) calSlider.value = String(rxPct);
+    if (calRadiusVal) calRadiusVal.textContent = `${rxPct}%`;
+    if (calAspectSlider) calAspectSlider.value = String(arPct);
+    if (calAspectVal) calAspectVal.textContent = `${arPct}%`;
+  };
+
+  if (cupCanvas) {
+    cupCanvas.style.touchAction = 'pan-y';
+  }
+
+  const setCalibrateMode = (enabled, { resetDraft = true } = {}) => {
     calibrateMode = enabled;
     if (calibrateBox) calibrateBox.style.display = enabled ? 'flex' : 'none';
-    if (cupCanvas) cupCanvas.style.touchAction = enabled ? 'none' : 'auto';
+    if (cupPinchHint) cupPinchHint.style.display = stageMode === 'cup' && !enabled ? 'flex' : 'none';
+    if (cupCanvas) {
+      cupCanvas.style.touchAction = enabled ? 'none' : 'pan-y';
+      cupCanvas.style.cursor = enabled ? 'grab' : 'default';
+    }
+    if (btnCalibrate) {
+      btnCalibrate.textContent = enabled ? '收起微调' : '◎ 微调杯口';
+    }
     if (enabled) {
-      draftCup = makeDraftCup();
-      const arPct = Math.round(Math.min(1, Math.max(0.35, draftCup.ry / Math.max(0.01, draftCup.rx))) * 100);
-      if (calSlider) calSlider.value = String(Math.round(draftCup.rx * 100));
-      if (calRadiusVal) calRadiusVal.textContent = `${Math.round(draftCup.rx * 100)}%`;
-      if (calAspectSlider) calAspectSlider.value = String(arPct);
-      if (calAspectVal) calAspectVal.textContent = `${arPct}%`;
+      showOverlay = true;
+      btnOverlayOn?.classList.add('active');
+      btnOverlayOff?.classList.remove('active');
+      if (resetDraft) {
+        draftCup = makeDraftCup();
+      }
+      syncCalibrateSliders();
     }
     drawCup();
   };
@@ -542,7 +577,7 @@ export function mountReportView(container, options) {
 
   calSlider?.addEventListener('input', (e) => {
     const pct = Number(e.target.value);
-    const curAr = Math.min(1, Math.max(0.35, draftCup.ry / Math.max(0.01, draftCup.rx)));
+    const curAr = clampVal(draftCup.ry / Math.max(0.01, draftCup.rx), 0.30, 1.0);
     draftCup.rx = pct / 100;
     draftCup.ry = draftCup.rx * curAr;
     draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
@@ -558,33 +593,250 @@ export function mountReportView(container, options) {
     drawCup();
   });
 
-  let draggingCup = false;
-  const moveCenterFromEvent = (ev) => {
-    if (!cupCanvas) return;
+  const getNormPos = (clientX, clientY) => {
     const rect = cupCanvas.getBoundingClientRect();
-    const nx = (ev.clientX - rect.left) / rect.width;
-    const ny = (ev.clientY - rect.top) / rect.height;
-    draftCup.cx = Math.max(0.2, Math.min(0.8, nx));
-    draftCup.cy = Math.max(0.2, Math.min(0.8, ny));
+    return {
+      nx: (clientX - rect.left) / Math.max(1, rect.width),
+      ny: (clientY - rect.top) / Math.max(1, rect.height),
+      w: Math.max(1, rect.width),
+      h: Math.max(1, rect.height)
+    };
+  };
+
+  const hitTestHandle = (nx, ny) => {
+    const phi = draftCup.phi || 0;
+    const cphi = Math.cos(phi);
+    const sphi = Math.sin(phi);
+    const tol = 0.088;
+    const dRxPlus = Math.hypot(nx - (draftCup.cx + draftCup.rx * cphi), ny - (draftCup.cy + draftCup.rx * sphi));
+    const dRxMinus = Math.hypot(nx - (draftCup.cx - draftCup.rx * cphi), ny - (draftCup.cy - draftCup.rx * sphi));
+    const dRyPlus = Math.hypot(nx - (draftCup.cx - draftCup.ry * sphi), ny - (draftCup.cy + draftCup.ry * cphi));
+    const dRyMinus = Math.hypot(nx - (draftCup.cx + draftCup.ry * sphi), ny - (draftCup.cy - draftCup.ry * cphi));
+    const minRx = Math.min(dRxPlus, dRxMinus);
+    const minRy = Math.min(dRyPlus, dRyMinus);
+    if (minRx <= tol && minRx <= minRy) return 'rx';
+    if (minRy <= tol) return 'ry';
+    return 'move';
+  };
+
+  let singleDrag = null; // { mode: 'move'|'rx'|'ry', startNx, startNy, startCx, startCy, startRx, startRy }
+  let pinchState = null; // { startDist, startMidNx, startMidNy, startCx, startCy, startRx, startRy }
+
+  const beginSingleDrag = (clientX, clientY) => {
+    const { nx, ny } = getNormPos(clientX, clientY);
+    const mode = hitTestHandle(nx, ny);
+    singleDrag = {
+      mode,
+      startNx: nx,
+      startNy: ny,
+      startCx: draftCup.cx,
+      startCy: draftCup.cy,
+      startRx: draftCup.rx,
+      startRy: draftCup.ry
+    };
+  };
+
+  const applySingleDrag = (clientX, clientY) => {
+    if (!singleDrag) return;
+    const { nx, ny } = getNormPos(clientX, clientY);
+    const phi = draftCup.phi || 0;
+    const cphi = Math.cos(phi);
+    const sphi = Math.sin(phi);
+    if (singleDrag.mode === 'rx') {
+      const dx = nx - draftCup.cx;
+      const dy = ny - draftCup.cy;
+      const proj = Math.abs(dx * cphi + dy * sphi);
+      draftCup.rx = clampVal(proj, 0.15, 0.49);
+      draftCup.ry = clampVal(draftCup.ry, draftCup.rx * 0.30, draftCup.rx);
+      draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
+      syncCalibrateSliders();
+    } else if (singleDrag.mode === 'ry') {
+      const dx = nx - draftCup.cx;
+      const dy = ny - draftCup.cy;
+      const proj = Math.abs(-dx * sphi + dy * cphi);
+      draftCup.ry = clampVal(proj, draftCup.rx * 0.30, draftCup.rx);
+      draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
+      syncCalibrateSliders();
+    } else {
+      draftCup.cx = clampVal(singleDrag.startCx + (nx - singleDrag.startNx), 0.14, 0.86);
+      draftCup.cy = clampVal(singleDrag.startCy + (ny - singleDrag.startNy), 0.14, 0.86);
+    }
     drawCup();
   };
 
+  const beginPinch = (p1, p2) => {
+    if (!calibrateMode) {
+      setCalibrateMode(true, { resetDraft: true });
+    }
+    singleDrag = null;
+    const a = getNormPos(p1.clientX, p1.clientY);
+    const b = getNormPos(p2.clientX, p2.clientY);
+    const dist = Math.max(0.03, Math.hypot(b.nx - a.nx, b.ny - a.ny));
+    pinchState = {
+      startDist: dist,
+      startMidNx: (a.nx + b.nx) * 0.5,
+      startMidNy: (a.ny + b.ny) * 0.5,
+      startCx: draftCup.cx,
+      startCy: draftCup.cy,
+      startRx: draftCup.rx,
+      startRy: draftCup.ry
+    };
+  };
+
+  const applyPinch = (p1, p2) => {
+    if (!pinchState) return;
+    const a = getNormPos(p1.clientX, p1.clientY);
+    const b = getNormPos(p2.clientX, p2.clientY);
+    const curDist = Math.max(0.02, Math.hypot(b.nx - a.nx, b.ny - a.ny));
+    const scale = clampVal(curDist / pinchState.startDist, 0.35, 2.8);
+    const ar = clampVal(pinchState.startRy / Math.max(0.01, pinchState.startRx), 0.30, 1.0);
+
+    const newRx = clampVal(pinchState.startRx * scale, 0.15, 0.49);
+    const newRy = clampVal(newRx * ar, 0.08, 0.49);
+    const midNx = (a.nx + b.nx) * 0.5;
+    const midNy = (a.ny + b.ny) * 0.5;
+
+    draftCup.rx = newRx;
+    draftCup.ry = newRy;
+    draftCup.r = 0.5 * (newRx + newRy);
+    draftCup.cx = clampVal(pinchState.startCx + (midNx - pinchState.startMidNx), 0.14, 0.86);
+    draftCup.cy = clampVal(pinchState.startCy + (midNy - pinchState.startMidNy), 0.14, 0.86);
+    syncCalibrateSliders();
+    drawCup();
+  };
+
+  // 1) Native Touch Events ({ passive: false }) — rock-solid 2-finger pinch on Android Chrome, iOS Safari & WeChat!
+  let touchSessionActive = false;
+  cupCanvas?.addEventListener(
+    'touchstart',
+    (ev) => {
+      if (stageMode !== 'cup') return;
+      if (ev.touches.length >= 2) {
+        ev.preventDefault();
+        touchSessionActive = true;
+        beginPinch(ev.touches[0], ev.touches[1]);
+      } else if (ev.touches.length === 1 && calibrateMode) {
+        ev.preventDefault();
+        touchSessionActive = true;
+        pinchState = null;
+        beginSingleDrag(ev.touches[0].clientX, ev.touches[0].clientY);
+      }
+    },
+    { passive: false }
+  );
+
+  cupCanvas?.addEventListener(
+    'touchmove',
+    (ev) => {
+      if (stageMode !== 'cup') return;
+      if (ev.touches.length >= 2) {
+        ev.preventDefault();
+        touchSessionActive = true;
+        if (!pinchState) {
+          beginPinch(ev.touches[0], ev.touches[1]);
+        } else {
+          applyPinch(ev.touches[0], ev.touches[1]);
+        }
+      } else if (ev.touches.length === 1 && calibrateMode && singleDrag) {
+        ev.preventDefault();
+        applySingleDrag(ev.touches[0].clientX, ev.touches[0].clientY);
+      }
+    },
+    { passive: false }
+  );
+
+  const handleTouchEnd = (ev) => {
+    if (ev.touches.length >= 2) {
+      beginPinch(ev.touches[0], ev.touches[1]);
+    } else if (ev.touches.length === 1 && calibrateMode) {
+      pinchState = null;
+      beginSingleDrag(ev.touches[0].clientX, ev.touches[0].clientY);
+    } else {
+      pinchState = null;
+      singleDrag = null;
+      touchSessionActive = false;
+    }
+  };
+  cupCanvas?.addEventListener('touchend', handleTouchEnd, { passive: false });
+  cupCanvas?.addEventListener('touchcancel', handleTouchEnd, { passive: false });
+
+  // Prevent iOS Safari proprietary pinch-zoom gesture from hijacking canvas pinch
+  const blockSafariGesture = (ev) => {
+    if (stageMode === 'cup') ev.preventDefault();
+  };
+  cupCanvas?.addEventListener('gesturestart', blockSafariGesture, { passive: false });
+  cupCanvas?.addEventListener('gesturechange', blockSafariGesture, { passive: false });
+
+  // 2) Pointer & Wheel Events — desktop mouse drag/wheel zoom + multi-pointer pinch support
+  const activePointers = new Map();
+  const safeCapture = (pointerId) => {
+    try {
+      cupCanvas?.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore NotFoundError on synthetic/released pointer events
+    }
+  };
   cupCanvas?.addEventListener('pointerdown', (ev) => {
-    if (!calibrateMode) return;
-    draggingCup = true;
-    cupCanvas.setPointerCapture?.(ev.pointerId);
-    moveCenterFromEvent(ev);
+    if (touchSessionActive || ev.pointerType === 'touch') return;
+    if (stageMode !== 'cup') return;
+    activePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+    if (activePointers.size >= 2) {
+      safeCapture(ev.pointerId);
+      const pts = [...activePointers.values()];
+      beginPinch(pts[0], pts[1]);
+    } else if (calibrateMode) {
+      safeCapture(ev.pointerId);
+      cupCanvas.style.cursor = 'grabbing';
+      beginSingleDrag(ev.clientX, ev.clientY);
+    }
   });
+
   cupCanvas?.addEventListener('pointermove', (ev) => {
-    if (!calibrateMode || !draggingCup) return;
-    moveCenterFromEvent(ev);
+    if (touchSessionActive || ev.pointerType === 'touch') return;
+    if (!activePointers.has(ev.pointerId)) return;
+    activePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+    if (activePointers.size >= 2) {
+      const pts = [...activePointers.values()];
+      applyPinch(pts[0], pts[1]);
+    } else if (calibrateMode && singleDrag) {
+      applySingleDrag(ev.clientX, ev.clientY);
+    }
   });
-  cupCanvas?.addEventListener('pointerup', () => {
-    draggingCup = false;
-  });
-  cupCanvas?.addEventListener('pointercancel', () => {
-    draggingCup = false;
-  });
+
+  const handlePointerRelease = (ev) => {
+    if (ev.pointerType === 'touch') return;
+    activePointers.delete(ev.pointerId);
+    if (activePointers.size >= 2) {
+      const pts = [...activePointers.values()];
+      beginPinch(pts[0], pts[1]);
+    } else if (activePointers.size === 1 && calibrateMode) {
+      pinchState = null;
+      const [only] = activePointers.values();
+      beginSingleDrag(only.clientX, only.clientY);
+    } else {
+      pinchState = null;
+      singleDrag = null;
+      if (cupCanvas && calibrateMode) cupCanvas.style.cursor = 'grab';
+    }
+  };
+  cupCanvas?.addEventListener('pointerup', handlePointerRelease);
+  cupCanvas?.addEventListener('pointercancel', handlePointerRelease);
+
+  cupCanvas?.addEventListener(
+    'wheel',
+    (ev) => {
+      if (!calibrateMode || stageMode !== 'cup') return;
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.04 : 0.96;
+      const ar = clampVal(draftCup.ry / Math.max(0.01, draftCup.rx), 0.30, 1.0);
+      draftCup.rx = clampVal(draftCup.rx * factor, 0.15, 0.49);
+      draftCup.ry = clampVal(draftCup.rx * ar, 0.08, 0.49);
+      draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
+      syncCalibrateSliders();
+      drawCup();
+    },
+    { passive: false }
+  );
 
   container.querySelector('#btn-apply-calibrate')?.addEventListener('click', async () => {
     stopTimers();
