@@ -172,6 +172,24 @@ export const CALIBRATION_SAMPLES = [
     foamFeel: 'unknown',
     expectedIssue: 'heavy_tail',
     url: './samples/cal-heavy-tail.jpg'
+  },
+  {
+    id: 'cal-tilt-wood',
+    title: '斜拍校准 · 45°木桌白杯树叶',
+    subtitle: '检验暖色木桌与斜拍椭圆杯面贴合',
+    pattern: 'rosetta',
+    foamFeel: 'unknown',
+    expectedIssue: 'great_next',
+    url: './samples/cal-tilt-wood.jpg'
+  },
+  {
+    id: 'cal-tilt-marble',
+    title: '斜拍校准 · 竖图40°石台爱心',
+    subtitle: '检验竖构图斜拍智能居中与椭圆检测',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'great_next',
+    url: './samples/cal-tilt-marble.jpg'
   }
 ];
 

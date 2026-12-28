@@ -88,7 +88,14 @@ export function mountReportView(container, options) {
   let showOverlay = true;
   let calibrateMode = false;
   let patternPickerOpen = false;
-  let draftCup = geometry?.cup ? { ...geometry.cup } : { cx: 0.5, cy: 0.5, r: 0.36 };
+  const makeDraftCup = () => {
+    const c = geometry?.cup;
+    if (!c) return { cx: 0.5, cy: 0.5, r: 0.36, rx: 0.36, ry: 0.36, phi: 0 };
+    const rx = c.rx ?? c.r ?? 0.36;
+    const ry = c.ry ?? c.r ?? 0.36;
+    return { cx: c.cx, cy: c.cy, r: 0.5 * (rx + ry), rx, ry, phi: c.phi || 0 };
+  };
+  let draftCup = makeDraftCup();
   let stageMode = videoPlaybackUrl ? 'video' : 'cup';
   let isSpeaking = false;
   let isPlayingMemo = false;
@@ -246,13 +253,18 @@ export function mountReportView(container, options) {
               ).join('')}
             </div>
 
-            <!-- Optional 1-finger Cup Alignment Bar -->
+            <!-- Optional 1-finger Elliptical Cup Alignment Bar -->
             <div id="calibrate-controls" style="display:none;margin-top:12px;padding:12px;border-radius:var(--radius-sm);background:var(--bg-warm-tint);border:1px solid var(--border-subtle);" class="stack-sm">
               <div class="row-between" style="font-size:var(--text-xs);color:var(--ink-secondary);">
-                <span>手指在照片上拖动移动圆心，滑块调圆圈大小：</span>
-                <strong id="cal-radius-val">${Math.round(draftCup.r * 100)}%</strong>
+                <span>拖动照片移动圆心 · 杯口宽度：</span>
+                <strong id="cal-radius-val">${Math.round(draftCup.rx * 100)}%</strong>
               </div>
-              <input type="range" id="cal-radius-slider" min="20" max="48" step="1" value="${Math.round(draftCup.r * 100)}" style="width:100%;accent-color:var(--accent);" />
+              <input type="range" id="cal-radius-slider" min="18" max="49" step="1" value="${Math.round(draftCup.rx * 100)}" style="width:100%;accent-color:var(--accent);" />
+              <div class="row-between" style="font-size:var(--text-xs);color:var(--ink-secondary);">
+                <span>俯拍扁平度（100% 为正俯拍正圆）：</span>
+                <strong id="cal-aspect-val">${Math.round((draftCup.ry / Math.max(0.01, draftCup.rx)) * 100)}%</strong>
+              </div>
+              <input type="range" id="cal-aspect-slider" min="35" max="100" step="1" value="${Math.round((draftCup.ry / Math.max(0.01, draftCup.rx)) * 100)}" style="width:100%;accent-color:var(--accent);" />
               <div style="display:flex;gap:8px;">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-apply-calibrate" style="flex:1;">按新杯口重算评分</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-calibrate">取消</button>
@@ -503,19 +515,24 @@ export function mountReportView(container, options) {
     });
   });
 
-  // Manual 1-finger Cup Circle Calibrator
+  // Manual 1-finger Elliptical Cup Calibrator
   const btnCalibrate = container.querySelector('#btn-toggle-calibrate');
   const calSlider = container.querySelector('#cal-radius-slider');
   const calRadiusVal = container.querySelector('#cal-radius-val');
+  const calAspectSlider = container.querySelector('#cal-aspect-slider');
+  const calAspectVal = container.querySelector('#cal-aspect-val');
 
   const setCalibrateMode = (enabled) => {
     calibrateMode = enabled;
     if (calibrateBox) calibrateBox.style.display = enabled ? 'flex' : 'none';
     if (cupCanvas) cupCanvas.style.touchAction = enabled ? 'none' : 'auto';
     if (enabled) {
-      draftCup = geometry?.cup ? { ...geometry.cup } : { cx: 0.5, cy: 0.5, r: 0.38 };
-      if (calSlider) calSlider.value = String(Math.round(draftCup.r * 100));
-      if (calRadiusVal) calRadiusVal.textContent = `${Math.round(draftCup.r * 100)}%`;
+      draftCup = makeDraftCup();
+      const arPct = Math.round(Math.min(1, Math.max(0.35, draftCup.ry / Math.max(0.01, draftCup.rx))) * 100);
+      if (calSlider) calSlider.value = String(Math.round(draftCup.rx * 100));
+      if (calRadiusVal) calRadiusVal.textContent = `${Math.round(draftCup.rx * 100)}%`;
+      if (calAspectSlider) calAspectSlider.value = String(arPct);
+      if (calAspectVal) calAspectVal.textContent = `${arPct}%`;
     }
     drawCup();
   };
@@ -525,8 +542,19 @@ export function mountReportView(container, options) {
 
   calSlider?.addEventListener('input', (e) => {
     const pct = Number(e.target.value);
-    draftCup.r = pct / 100;
+    const curAr = Math.min(1, Math.max(0.35, draftCup.ry / Math.max(0.01, draftCup.rx)));
+    draftCup.rx = pct / 100;
+    draftCup.ry = draftCup.rx * curAr;
+    draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
     if (calRadiusVal) calRadiusVal.textContent = `${pct}%`;
+    drawCup();
+  });
+
+  calAspectSlider?.addEventListener('input', (e) => {
+    const arPct = Number(e.target.value);
+    draftCup.ry = draftCup.rx * (arPct / 100);
+    draftCup.r = 0.5 * (draftCup.rx + draftCup.ry);
+    if (calAspectVal) calAspectVal.textContent = `${arPct}%`;
     drawCup();
   });
 
