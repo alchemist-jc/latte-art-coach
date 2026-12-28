@@ -11,13 +11,17 @@ const SILENT_WAV =
 class VoiceManager {
   constructor() {
     this.speaking = false;
+    this.paused = false;
     this.rate = 1.0;
     this.persona = 'xiaoxiao'; // 'xiaoxiao' (warm female) | 'yunxi' (warm male)
     this.preferredVoice = null;
     this._audio = null;
     this._unlocked = false;
+    this._inFallback = false;
+    this._cancelActive = null;
     this._playToken = 0;
     this._gapTimer = null;
+    this._progressTimer = null;
     this._initVoices();
   }
 
@@ -51,13 +55,15 @@ class VoiceManager {
    */
   unlockAudio() {
     const el = this._ensureAudioElement();
-    if (el && !this._unlocked) {
+    if (el && !this._unlocked && !this.speaking) {
       try {
         el.src = SILENT_WAV;
         const p = el.play();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            el.pause();
+            if (!this.speaking && el.src === SILENT_WAV) {
+              el.pause();
+            }
             this._unlocked = true;
           }).catch(() => {});
         }
@@ -88,8 +94,58 @@ class VoiceManager {
     return typeof Audio !== 'undefined' || (typeof window !== 'undefined' && 'speechSynthesis' in window);
   }
 
+  _clearProgressTimer() {
+    if (this._progressTimer) {
+      clearInterval(this._progressTimer);
+      this._progressTimer = null;
+    }
+  }
+
+  pause() {
+    if (!this.speaking || this.paused) return false;
+    this.paused = true;
+    if (!this._inFallback && this._audio && !this._audio.paused) {
+      try {
+        this._audio.pause();
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
+      try {
+        window.speechSynthesis.pause();
+      } catch {}
+    }
+    return true;
+  }
+
+  resume() {
+    if (!this.paused) return false;
+    this.paused = false;
+    if (!this._inFallback && this._audio && this._audio.paused && this._audio.src && !this._audio.ended) {
+      try {
+        const p = this._audio.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.paused) {
+      try {
+        window.speechSynthesis.resume();
+      } catch {}
+    }
+    return true;
+  }
+
   stop() {
     this._playToken++;
+    this.paused = false;
+    this._inFallback = false;
+    this._clearProgressTimer();
+    if (this._cancelActive) {
+      const cancel = this._cancelActive;
+      this._cancelActive = null;
+      try {
+        cancel();
+      } catch {}
+    }
     if (this._gapTimer) {
       clearTimeout(this._gapTimer);
       this._gapTimer = null;
@@ -99,6 +155,8 @@ class VoiceManager {
         this._audio.pause();
         this._audio.onended = null;
         this._audio.onerror = null;
+        this._audio.onloadedmetadata = null;
+        this._audio.ontimeupdate = null;
         this._audio.currentTime = 0;
       } catch {}
     }
@@ -216,6 +274,183 @@ class VoiceManager {
 
   playClip(clipId, opts = {}) {
     return this.playClips([clipId], opts);
+  }
+
+  /**
+   * Event-driven single guided clip playback for Voice Coach:
+   * - Never truncates speech: resolves ONLY when audio `onended` fires (or cancelled/errored).
+   * - Emits smooth live progress (elapsedSec, totalSec, frac) synced to actual audio playback & pause state.
+   */
+  async playGuidedClip(
+    clipId,
+    { rate, persona, fallbackText = '', estimatedSec = 5.5, onStart, onDuration, onProgress, onEnd } = {}
+  ) {
+    this.stop();
+    const token = this._playToken;
+    const activePersona = persona || this.persona || 'xiaoxiao';
+    const activeRate = Math.min(1.35, Math.max(0.7, Number(rate || this.rate || 1.0)));
+    const audio = this._ensureAudioElement();
+
+    if (!audio) {
+      if (fallbackText) {
+        await new Promise((resolve) => {
+          this.speakFallbackText(fallbackText, {
+            rate: activeRate,
+            onStart,
+            onEnd: () => {
+              onEnd?.('ok');
+              resolve();
+            }
+          });
+        });
+        return { status: 'ok', durationSec: estimatedSec / activeRate };
+      }
+      onEnd?.('error');
+      return { status: 'error', durationSec: estimatedSec / activeRate };
+    }
+
+    this.speaking = true;
+    this.paused = false;
+    onStart?.();
+
+    const url = `./audio/${activePersona}/${clipId}.mp3`;
+    let effDuration = Math.max(1.5, estimatedSec / activeRate);
+
+    const status = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (st) => {
+        if (settled) return;
+        settled = true;
+        this._clearProgressTimer();
+        if (this._cancelActive === cancelSelf) {
+          this._cancelActive = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onloadedmetadata = null;
+        audio.ontimeupdate = null;
+        resolve(st);
+      };
+      const cancelSelf = () => finish('cancelled');
+      this._cancelActive = cancelSelf;
+
+      const emitProgress = () => {
+        if (token !== this._playToken || settled) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0.2) {
+          effDuration = audio.duration / activeRate;
+        }
+        const effCur = Math.min(effDuration, (audio.currentTime || 0) / activeRate);
+        const frac = effDuration > 0 ? Math.min(1, Math.max(0, effCur / effDuration)) : 0;
+        onProgress?.(effCur, effDuration, frac);
+      };
+
+      audio.onloadedmetadata = () => {
+        if (token !== this._playToken || settled) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0.2) {
+          effDuration = audio.duration / activeRate;
+          onDuration?.(effDuration);
+        }
+      };
+      audio.ontimeupdate = emitProgress;
+      audio.onended = () => {
+        onProgress?.(effDuration, effDuration, 1);
+        finish('ok');
+      };
+      audio.onerror = () => finish('error');
+
+      audio.src = url;
+      audio.playbackRate = activeRate;
+      if ('preservesPitch' in audio) audio.preservesPitch = true;
+      if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
+
+      this._clearProgressTimer();
+      this._progressTimer = setInterval(() => {
+        if (token !== this._playToken || settled) {
+          this._clearProgressTimer();
+          return;
+        }
+        if (!this.paused && !audio.paused) {
+          emitProgress();
+        }
+      }, 65);
+
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          this._unlocked = true;
+        }).catch((err) => {
+          if (err && err.name === 'NotAllowedError') finish('blocked');
+          else finish('error');
+        });
+      }
+    });
+
+    if (token !== this._playToken || status === 'cancelled') {
+      return { status: 'cancelled', durationSec: effDuration };
+    }
+
+    if (status === 'error') {
+      // Token-safe, pause-aware fallback (never invalidates _playToken and never hangs on Chrome speechSynthesis.resume!)
+      this._inFallback = true;
+      let ttsEnded = false;
+      if (fallbackText && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(fallbackText);
+          utter.lang = 'zh-CN';
+          utter.rate = activeRate;
+          utter.pitch = 1.0;
+          if (this.preferredVoice) utter.voice = this.preferredVoice;
+          utter.onend = () => {
+            ttsEnded = true;
+          };
+          utter.onerror = () => {
+            ttsEnded = true;
+          };
+          window.speechSynthesis.speak(utter);
+        } catch {
+          ttsEnded = true;
+        }
+      }
+
+      let elapsedSec = 0;
+      let lastTs = performance.now();
+      while (elapsedSec < effDuration) {
+        if (token !== this._playToken) {
+          this._inFallback = false;
+          return { status: 'cancelled', durationSec: effDuration };
+        }
+        await new Promise((r) => setTimeout(r, 65));
+        if (token !== this._playToken) {
+          this._inFallback = false;
+          return { status: 'cancelled', durationSec: effDuration };
+        }
+        const now = performance.now();
+        if (!this.paused) {
+          elapsedSec = Math.min(effDuration, elapsedSec + (now - lastTs) / 1000);
+          onProgress?.(elapsedSec, effDuration, Math.min(1, elapsedSec / Math.max(0.2, effDuration)));
+          if (ttsEnded && elapsedSec >= Math.min(effDuration * 0.72, 2.2)) {
+            break;
+          }
+        }
+        lastTs = now;
+      }
+
+      this._inFallback = false;
+      if (token !== this._playToken) {
+        return { status: 'cancelled', durationSec: effDuration };
+      }
+      onProgress?.(effDuration, effDuration, 1);
+      this.speaking = false;
+      this.paused = false;
+      onEnd?.('ok');
+      return { status: 'ok', durationSec: effDuration };
+    }
+
+    this.speaking = false;
+    this.paused = false;
+    onEnd?.(status);
+    return { status, durationSec: effDuration };
   }
 
   /**

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'latte-coach-v8';
+const CACHE_NAME = 'latte-coach-v9';
 const RELATIVE_ASSETS = [
   './',
   './index.html',
@@ -8,7 +8,22 @@ const RELATIVE_ASSETS = [
   './samples/beginner-heart.jpg',
   './samples/classic-heart.jpg',
   './samples/three-tulip.jpg',
-  './samples/pour-demo.mp4'
+  './samples/pour-demo.mp4',
+  './guides/solid-0.jpg',
+  './guides/solid-1.jpg',
+  './guides/solid-2.jpg',
+  './guides/heart-0.jpg',
+  './guides/heart-1.jpg',
+  './guides/heart-2.jpg',
+  './guides/heart-3.jpg',
+  './guides/tulip-0.jpg',
+  './guides/tulip-1.jpg',
+  './guides/tulip-2.jpg',
+  './guides/tulip-3.jpg',
+  './guides/rosetta-0.jpg',
+  './guides/rosetta-1.jpg',
+  './guides/rosetta-2.jpg',
+  './guides/rosetta-3.jpg'
 ];
 
 self.addEventListener('install', (event) => {
