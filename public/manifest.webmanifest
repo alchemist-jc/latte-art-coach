@@ -1,0 +1,26 @@
+{
+  "name": "拉花教练 · 每日一杯看得见的进步",
+  "short_name": "拉花教练",
+  "description": "面向家庭咖啡初学者的拉花自我学习应用，支持拍照与视频智能分析、语音陪练和成长记录，无需登录与VPN。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F7F3EC",
+  "theme_color": "#A84B28",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
