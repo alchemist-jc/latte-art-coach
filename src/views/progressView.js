@@ -268,11 +268,12 @@ export function renderProgressView(container, ctx) {
         <section class="card stack-sm">
           <div class="row-between">
             <h2 class="section-heading" style="font-size:var(--text-lg);">评分趋势曲线</h2>
-            <div class="segmented" id="trend-metric-switch">
-              <button type="button" data-mk="total" class="${metricKey === 'total' ? 'active' : ''}">总分</button>
-              <button type="button" data-mk="symmetry" class="${metricKey === 'symmetry' ? 'active' : ''}">对称</button>
-              <button type="button" data-mk="contrast" class="${metricKey === 'contrast' ? 'active' : ''}">对比</button>
-              <button type="button" data-mk="texture" class="${metricKey === 'texture' ? 'active' : ''}">奶泡</button>
+            <div class="segmented" id="trend-metric-switch" style="flex-wrap:wrap;">
+              <button type="button" data-mk="total" class="${metricKey === 'total' ? 'active' : ''}" style="padding:7px 11px;">总分</button>
+              <button type="button" data-mk="definition" class="${metricKey === 'definition' ? 'active' : ''}" style="padding:7px 11px;">花型</button>
+              <button type="button" data-mk="symmetry" class="${metricKey === 'symmetry' ? 'active' : ''}" style="padding:7px 11px;">对称</button>
+              <button type="button" data-mk="contrast" class="${metricKey === 'contrast' ? 'active' : ''}" style="padding:7px 11px;">对比</button>
+              <button type="button" data-mk="texture" class="${metricKey === 'texture' ? 'active' : ''}" style="padding:7px 11px;">奶泡</button>
             </div>
           </div>
           <div id="trend-chart-wrap">${renderTrendChartSvg(sessions, metricKey)}</div>

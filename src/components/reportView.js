@@ -1,7 +1,7 @@
 import {
   loadImageElement,
+  reanalyzeForPattern,
   reanalyzeWithCustomCup,
-  rebuildCoachingForPattern,
   renderAnnotatedOverlay
 } from '../core/analyzer.js';
 import { PATTERNS, getPatternById } from '../core/constants.js';
@@ -10,8 +10,8 @@ import { ICONS, escapeHtml, formatDateTime } from './icons.js';
 import { openShareModal } from './shareModal.js';
 
 function barClass(val) {
-  if (val >= 82) return 'high';
-  if (val >= 70) return 'mid';
+  if (val >= 84) return 'high';
+  if (val >= 68) return 'mid';
   return '';
 }
 
@@ -82,7 +82,7 @@ export function mountReportView(container, options) {
   const radius = 46;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - Math.min(100, Math.max(0, metrics.total)) / 100);
-  const ringColor = metrics.total >= 85 ? '#386B4A' : metrics.total >= 74 ? '#B87A24' : '#A84B28';
+  const ringColor = metrics.total >= 88 ? '#386B4A' : metrics.total >= 72 ? '#B87A24' : '#A84B28';
   const deltaVsAvg = avgBaseline ? metrics.total - avgBaseline : null;
 
   let showOverlay = true;
@@ -117,12 +117,16 @@ export function mountReportView(container, options) {
     }
   };
 
-  const metricCards = [
+  const metricCards = [];
+  if (metrics.definition != null) {
+    metricCards.push({ label: '花型完整', value: metrics.definition, featured: true });
+  }
+  metricCards.push(
     { label: '左右对称', value: metrics.symmetry },
     { label: '居中占比', value: metrics.centering },
     { label: '黑白对比', value: metrics.contrast },
     { label: '奶泡细腻', value: metrics.texture }
-  ];
+  );
   if (record.type === 'video' && metrics.stability != null) {
     metricCards.push(
       { label: '动作稳定', value: metrics.stability },
@@ -360,7 +364,7 @@ export function mountReportView(container, options) {
               ${metricCards
                 .map(
                   (m) => `
-                <div class="metric-item">
+                <div class="metric-item ${m.featured ? 'metric-featured' : ''}">
                   <div class="metric-head">
                     <span>${m.label}</span>
                     <strong>${m.value} 分</strong>
@@ -520,9 +524,12 @@ export function mountReportView(container, options) {
       voiceCoach.stop();
       record.pattern = nextPat;
       record.patternSource = 'manual';
-      record.coaching = rebuildCoachingForPattern(record, nextPat);
+      const rescored = reanalyzeForPattern(record, nextPat);
+      record.metrics = rescored.metrics;
+      record.geometry = rescored.geometry;
+      record.coaching = rescored.coaching;
       await onUpdateRecord?.(record);
-      showToast?.(`已改为「${getPatternById(nextPat).name}」，点评已同步更新`);
+      showToast?.(`已改为「${getPatternById(nextPat).name}」，评分与点评已同步更新`);
       mountReportView(container, { ...options, record, autoSpeak: false });
     });
   });

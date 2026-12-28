@@ -843,6 +843,12 @@ svg {
   padding: 11px 13px;
 }
 
+.metric-item.metric-featured {
+  grid-column: 1 / -1;
+  background: linear-gradient(135deg, #fbf4e9 0%, #f7ece0 100%);
+  border: 1px solid rgba(168, 75, 40, 0.14);
+}
+
 .metric-head {
   display: flex;
   justify-content: space-between;

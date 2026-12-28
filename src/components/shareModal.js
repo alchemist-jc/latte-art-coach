@@ -148,10 +148,10 @@ async function renderSingleCupPoster(record, allSessions, includeOverlay = false
   const verdictLabel = record.coaching?.verdict?.label || '稳步上升';
   ctx.font = `700 21px ${sans}`;
   const vW = ctx.measureText(verdictLabel).width + 32;
-  ctx.fillStyle = scoreVal >= 85 ? '#E3F0E7' : '#F7E6DC';
+  ctx.fillStyle = scoreVal >= 88 ? '#E3F0E7' : '#F7E6DC';
   drawRoundRect(ctx, W - 68 - vW, infoY - 30, vW, 40, 20);
   ctx.fill();
-  ctx.fillStyle = scoreVal >= 85 ? '#386B4A' : '#8D3C1E';
+  ctx.fillStyle = scoreVal >= 88 ? '#386B4A' : '#8D3C1E';
   ctx.fillText(verdictLabel, W - 68 - vW + 16, infoY - 3);
 
   // Warm quote box

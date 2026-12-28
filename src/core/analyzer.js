@@ -1,5 +1,5 @@
 import { generatePhotoCoaching, generateVideoCoaching, getIssueBadgeLabel } from './coach.js';
-import { analyzeImagePixels, clamp, getLuminance } from './cupVision.js';
+import { analyzeImagePixels, clamp, evaluateBaristaScoring, getLuminance } from './cupVision.js';
 
 const FULL_ANALYSIS_MAX_DIM = 640;
 const DISPLAY_SIZE = 640;
@@ -100,6 +100,7 @@ function buildSmartCropAndRemap(geometry, ellipse, aw, ah, sw, sh) {
 
   const rxCrop = rxO / side;
   const ryCrop = ryO / side;
+  const bubRadiusScale = minOrig / side;
 
   const remapped = {
     ...geometry,
@@ -136,7 +137,14 @@ function buildSmartCropAndRemap(geometry, ellipse, aw, ah, sw, sh) {
           x2: mapX(geometry.spineLine.x2),
           y2: mapY(geometry.spineLine.y2)
         }
-      : null
+      : null,
+    macroBubblePoints: Array.isArray(geometry.macroBubblePoints)
+      ? geometry.macroBubblePoints.map((pt) => ({
+          x: Number(mapX(pt.x).toFixed(4)),
+          y: Number(mapY(pt.y).toFixed(4)),
+          r: Number((pt.r * bubRadiusScale).toFixed(4))
+        }))
+      : []
   };
 
   return {
@@ -504,27 +512,62 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
 }
 
 /**
+ * Re-evaluate pattern-aware barista scoring + coaching immediately when the user overrides the detected pattern.
+ * Uses cached `geometry.scoreFeatures` for synchronous re-scoring, with graceful fallback for legacy v1.7 records.
+ */
+export function reanalyzeForPattern(record, newPattern) {
+  const sf = record.geometry?.scoreFeatures;
+  let metrics = record.metrics;
+  let geometry = record.geometry;
+  let issueId = record.geometry?.issueId || record.coaching?.issueId || 'great_next';
+
+  if (sf) {
+    const scored = evaluateBaristaScoring(sf, newPattern, {
+      foamFeel: record.foamFeel || 'unknown'
+    });
+    issueId = scored.issueId;
+    geometry = { ...record.geometry, issueId };
+    if (record.type === 'video' && record.metrics?.stability != null && record.metrics?.pace != null) {
+      const combinedTotal = Math.round(
+        scored.metrics.total * 0.68 + record.metrics.stability * 0.17 + record.metrics.pace * 0.15
+      );
+      metrics = {
+        ...scored.metrics,
+        stability: record.metrics.stability,
+        pace: record.metrics.pace,
+        total: combinedTotal
+      };
+    } else {
+      metrics = scored.metrics;
+    }
+  }
+
+  const coaching =
+    record.type === 'video' && record.videoStats
+      ? generateVideoCoaching({
+          pattern: newPattern,
+          foamFeel: record.foamFeel || 'unknown',
+          metrics,
+          geometry,
+          issueId,
+          videoStats: record.videoStats
+        })
+      : generatePhotoCoaching({
+          pattern: newPattern,
+          foamFeel: record.foamFeel || 'unknown',
+          metrics,
+          geometry,
+          issueId
+        });
+
+  return { metrics, geometry, coaching };
+}
+
+/**
  * Rebuild tailored coaching advice immediately when the user overrides the detected pattern.
  */
 export function rebuildCoachingForPattern(record, newPattern) {
-  const issueId = record.geometry?.issueId || record.coaching?.issueId || 'great_next';
-  if (record.type === 'video' && record.videoStats) {
-    return generateVideoCoaching({
-      pattern: newPattern,
-      foamFeel: record.foamFeel || 'unknown',
-      metrics: record.metrics,
-      geometry: record.geometry,
-      issueId,
-      videoStats: record.videoStats
-    });
-  }
-  return generatePhotoCoaching({
-    pattern: newPattern,
-    foamFeel: record.foamFeel || 'unknown',
-    metrics: record.metrics,
-    geometry: record.geometry,
-    issueId
-  });
+  return reanalyzeForPattern(record, newPattern).coaching;
 }
 
 /**
@@ -546,8 +589,8 @@ export async function reanalyzeWithCustomCup(imageDataUrl, customCup, options = 
 
 /**
  * Draw tasteful, high-legibility perspective-aware coach annotation overlay onto a display canvas.
- * Supports true oblique ellipses (cx, cy, rx, ry, phi) + projected pattern symmetry spine line,
- * with full backward compatibility for older saved circular records.
+ * Supports true oblique ellipses (cx, cy, rx, ry, phi), projected pattern symmetry spine line,
+ * detected isolated macro-bubble rings, and spine-aligned tail markers.
  */
 export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, showOverlay = true, calibrateMode = false) {
   const size = 560;
@@ -581,7 +624,6 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
 
   // 1. Outer cup inner-lip ELLIPSE guide ring (hugs true coffee rim at any pitch/roll angle!)
   if (calibrateMode) {
-    // Dark contrast halo underneath so the white dashed ring stays crisp over bright porcelain & foam
     ctx.beginPath();
     ctx.ellipse(cx, cy, Math.max(8, rx), Math.max(8, ry), phi, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(26, 16, 10, 0.52)';
@@ -624,7 +666,6 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
   ctx.stroke();
 
   if (calibrateMode) {
-    // Draw 4 tactile cardinal resize handles on the dashed ellipse perimeter
     const cphi = Math.cos(phi);
     const sphi = Math.sin(phi);
     const handles = [
@@ -680,15 +721,64 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
     ctx.stroke();
   }
 
-  // 5. Highlight dragged cut-through tail zone on rim if heavy_tail detected
+  // 5a. Subtle amber rings around detected macro-bubbles when clearly present (>= 2 or coarse_bubbles issue)
+  const bubPts = Array.isArray(geometry.macroBubblePoints) ? geometry.macroBubblePoints : [];
+  if (bubPts.length > 0 && ((geometry.macroBubbleCount || 0) >= 2 || geometry.issueId === 'coarse_bubbles')) {
+    ctx.save();
+    for (const bp of bubPts.slice(0, 6)) {
+      const bx = bp.x * size;
+      const by = bp.y * size;
+      const br = clamp((bp.r || 0.018) * size + 6, 10, 22);
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(26, 16, 10, 0.45)';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFB74D';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 5b. Highlight dragged cut-through tail zone along the actual bottom spine exit (rotation-aware!)
   if (geometry.issueId === 'heavy_tail') {
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx * 0.91, ry * 0.91, phi, (55 * Math.PI) / 180, (125 * Math.PI) / 180);
-    ctx.strokeStyle = '#FF7A45';
-    ctx.lineWidth = 6;
-    ctx.setLineDash([8, 5]);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (geometry.spineLine) {
+      const tx1 = geometry.spineLine.x1 * size;
+      const ty1 = geometry.spineLine.y1 * size;
+      const tx2 = geometry.spineLine.x2 * size;
+      const ty2 = geometry.spineLine.y2 * size;
+      const tailStartX = tx1 + (tx2 - tx1) * 0.78;
+      const tailStartY = ty1 + (ty2 - ty1) * 0.78;
+      const tailEndX = tx1 + (tx2 - tx1) * 0.98;
+      const tailEndY = ty1 + (ty2 - ty1) * 0.98;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(tailStartX, tailStartY);
+      ctx.lineTo(tailEndX, tailEndY);
+      ctx.strokeStyle = 'rgba(255, 122, 69, 0.92)';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([7, 6]);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(tailEndX, tailEndY, 13, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FF7A45';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([]);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.91, ry * 0.91, phi, (55 * Math.PI) / 180, (125 * Math.PI) / 180);
+      ctx.strokeStyle = '#FF7A45';
+      ctx.lineWidth = 6;
+      ctx.setLineDash([8, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
 
   // 6. Crisp readable targeted diagnostic pills at top
@@ -698,14 +788,20 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
 
   if (issueId === 'great_next') {
     pills.push({ text: '✓ 居中稳准', tone: 'good' });
-    pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
+    if (metrics.definition != null && metrics.definition >= 84) {
+      pills.push({ text: `✓ 花型 ${metrics.definition}分`, tone: 'good' });
+    } else {
+      pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
+    }
   } else {
     pills.push({ text: primaryBadge, tone: 'warn' });
-    if (metrics.contrast >= 82 && issueId !== 'washed_out') {
+    if (metrics.definition != null && metrics.definition >= 84 && issueId !== 'collapsed_shape' && issueId !== 'heavy_tail') {
+      pills.push({ text: `✓ 花型 ${metrics.definition}分`, tone: 'good' });
+    } else if (metrics.contrast >= 84 && issueId !== 'washed_out' && issueId !== 'dirty_canvas') {
       pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
-    } else if (metrics.texture >= 82 && issueId !== 'coarse_bubbles' && issueId !== 'thin_blurry') {
+    } else if (metrics.texture >= 84 && issueId !== 'coarse_bubbles' && issueId !== 'thin_blurry') {
       pills.push({ text: `✓ 奶泡 ${metrics.texture}分`, tone: 'good' });
-    } else if (metrics.centering >= 82 && !issueId.startsWith('offset_') && issueId !== 'too_small') {
+    } else if (metrics.centering >= 84 && !issueId.startsWith('offset_') && issueId !== 'too_small') {
       pills.push({ text: `✓ 居中 ${metrics.centering}分`, tone: 'good' });
     }
   }

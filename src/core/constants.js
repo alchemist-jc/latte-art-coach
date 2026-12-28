@@ -174,6 +174,15 @@ export const CALIBRATION_SAMPLES = [
     url: './samples/cal-heavy-tail.jpg'
   },
   {
+    id: 'cal-failed-tulip',
+    title: '中轴粘连塌顶郁金香（防虚高）',
+    subtitle: '检验粘连郁金香识别 + 拖长尾滴点 + 诚实打分',
+    pattern: 'tulip',
+    foamFeel: 'unknown',
+    expectedIssue: 'heavy_tail',
+    url: './samples/cal-failed-tulip.jpg'
+  },
+  {
     id: 'cal-tilt-wood',
     title: '斜拍校准 · 45°木桌白杯树叶',
     subtitle: '检验暖色木桌与斜拍椭圆杯面贴合',

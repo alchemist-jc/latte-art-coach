@@ -1,12 +1,12 @@
 import { getPatternById } from './constants.js';
 
 function getScoreVerdict(score) {
-  if (score >= 86) {
+  if (score >= 88) {
     return {
       id: 'open_great',
       label: '咖啡馆水准',
       tone: 'great',
-      cheer: '哇，这杯拉得真漂亮，已经有咖啡馆里端出来的水准啦！'
+      cheer: '哇，这杯拉得真漂亮，花型利落干净，已经有咖啡馆里端出来的水准啦！'
     };
   }
   if (score >= 78) {
@@ -17,12 +17,12 @@ function getScoreVerdict(score) {
       cheer: '嘿，这杯很稳很有型呀，一眼就能看出手感越来越好了！'
     };
   }
-  if (score >= 68) {
+  if (score >= 66) {
     return {
       id: 'open_steady',
       label: '稳步上升',
       tone: 'steady',
-      cheer: '不错哦，图案已经稳稳出来了，大方向完全对！'
+      cheer: '不错哦，图案大框架已经出来了，调好下面这一个小细节马上再上一档！'
     };
   }
   return {
@@ -41,13 +41,28 @@ function pickBestPraise(metrics, videoGoodPace = false) {
     };
   }
   const dims = [
-    { key: 'contrast', val: metrics.contrast, clip: 'praise_contrast', text: '黑白对比特别干净，前面融合打底打得很稳。' },
-    { key: 'centering', val: metrics.centering, clip: 'praise_center', text: '图案位置和大小都很舒服，正好落在杯子中间。' },
-    { key: 'symmetry', val: metrics.symmetry, clip: 'praise_sym', text: '左右对称抓得挺稳，杯子和拉花缸对得很直。' },
-    { key: 'texture', val: metrics.texture, clip: 'praise_texture', text: '奶泡光泽看着很柔和，打发厚度拿捏得不错。' }
+    { key: 'contrast', val: metrics.contrast ?? 0, clip: 'praise_contrast', text: '黑白对比挺干净，前面融合打底打得比较稳。' },
+    { key: 'centering', val: metrics.centering ?? 0, clip: 'praise_center', text: '图案落点位置很舒服，正好落在杯子中间。' },
+    { key: 'symmetry', val: metrics.symmetry ?? 0, clip: 'praise_sym', text: '左右对称抓得挺稳，杯子和拉花缸对得很直。' },
+    { key: 'texture', val: metrics.texture ?? 0, clip: 'praise_texture', text: '奶泡表面光泽柔和，打发细腻度拿捏得不错。' }
   ];
+  if (metrics.definition != null) {
+    dims.push({
+      key: 'definition',
+      val: metrics.definition,
+      clip: 'praise_sym',
+      text: '花型轮廓清晰饱满，边缘线条利落不发糊。'
+    });
+  }
   dims.sort((a, b) => b.val - a.val);
-  return dims[0];
+  const top = dims[0];
+  if ((metrics.total ?? 70) < 66 && top.val < 80) {
+    return {
+      clip: top.clip,
+      text: '白花已经顺利浮在油脂表面了，先把下面最关键的这一步理顺，分数很快就能往上蹿。'
+    };
+  }
+  return top;
 }
 
 const ISSUE_SPECS = {
@@ -56,8 +71,8 @@ const ISSUE_SPECS = {
     clip: 'fix_coarse_bubbles',
     focus: '打奶泡听见轻柔“滋滋”声 2~3 秒就够，后面埋深蒸汽棒打漩涡，倒前在桌面轻磕两下消泡！',
     primaryTip: {
-      title: '表面有明显粗气泡，奶泡偏厚推不开',
-      detail: '这是进气偏多或打完没消泡导致的。蒸汽棒刚开时贴近液面轻轻进气 2~3 秒就行，随后稍微插深一点让牛奶高速打漩涡把大泡卷碎；出锅在桌面“咚咚”轻敲两下，摇匀到发亮像融化冰淇淋再倒。'
+      title: '表面有明显粗气泡，奶泡细腻度受影响',
+      detail: '这是进气偏多或打完没震泡摇匀导致的。蒸汽棒刚开时贴近液面轻轻进气 2~3 秒就行，随后稍微插深一点让牛奶高速打漩涡把大泡卷碎；出锅在桌面“咚咚”轻敲两下，摇匀到发亮像融化冰淇淋再倒。'
     }
   },
   thin_blurry: {
@@ -78,6 +93,15 @@ const ISSUE_SPECS = {
       detail: '前面融合如果奶缸压得太低或水流太猛，白色奶泡会直接冲散在油脂表面导致发灰脏底。下次前半段保持细流高冲画圈融合到六分满，把表面留成干净的焦糖金色，再压低出白对比立刻惊艳。'
     }
   },
+  dirty_canvas: {
+    badge: '底色不匀泛白花',
+    clip: 'fix_washed_out',
+    focus: '前半杯把奶缸抬高 4~5 厘米细流绕圈融合，别把白泡冲散在油脂表面，底色立刻干净透亮！',
+    primaryTip: {
+      title: '油脂底色有泛白杂纹，画面不够洁净',
+      detail: '融合时水流偏急或缸嘴压得太低，容易在焦糖油脂上留下一片片浅白杂纹。下次融合阶段把奶缸抬高一点用细水流匀速画圈，先铺出一层均匀的焦糖金色“画布”，再压低出白花型会干净很多。'
+    }
+  },
   too_small: {
     badge: '图案偏小（出白晚）',
     clip: 'fix_too_small',
@@ -88,12 +112,21 @@ const ISSUE_SPECS = {
     }
   },
   heavy_tail: {
-    badge: '收尾拖粗尾（没抬高）',
+    badge: '收尾拖长尾（没抬高）',
     clip: 'fix_heavy_tail',
-    focus: '最后收尾前先果断抬高奶缸 4~5 厘米把水流变细，再干脆穿过正中，心尖立刻利落！',
+    focus: '最后收尾前先果断抬高奶缸 4~5 厘米把水流收细，再干脆笔直穿过正中，尾端立刻利落！',
     primaryTip: {
-      title: '收尾时奶缸没抬高，水流偏粗把底端拖变形',
-      detail: '图案主体其实已经出来了，但最后往前拉时奶缸位置偏低、水流太粗，在底端拖出了一条明显的粗白尾。下次收尾前左手先把杯子放平，右手迅速抬高奶缸收成一条细线，稳稳往前拉断就特别漂亮。'
+      title: '收尾时奶缸抬得不够高，拖出明显长尾或尾端滴点',
+      detail: '主体花型其实已经推出来了，但最后往前收尾时奶缸位置偏低或停流稍慢，沿着中轴一直拖到了杯沿。下次收尾前左手先把杯子放平，右手迅速抬高奶缸把水流收成一根细线，干脆利落往前拉断就特别漂亮。'
+    }
+  },
+  collapsed_shape: {
+    badge: '花型散塌不规整',
+    clip: 'fix_tilted',
+    focus: '出白时缸嘴贴近液面稳住水流，叠层前轻停半秒再推下一层，花型轮廓马上饱满立住！',
+    primaryTip: {
+      title: '花型轮廓偏散，层次或边缘还不够饱满',
+      detail: '出图阶段水流忽大忽小或者奶缸离开液面太远，会让花瓣散开、顶部收塌或粘连在一起。下次贴近液面一厘米匀速推白，动作放慢半拍，花型会饱满规整很多。'
     }
   },
   offset_right: {
@@ -146,32 +179,40 @@ const ISSUE_SPECS = {
     clip: 'fix_great_next',
     focus: '这杯基础已经非常稳啦！下一杯保持这个好手感，重点把收尾细流拉得更干脆，或挑战下一关新图案！',
     primaryTip: {
-      title: '四项基本功都很扎实，可以往精致细节进阶',
-      detail: '杯口构图、黑白对比和奶泡细腻度都在线。想更上一层楼，可以试试控制牛奶温度在 55~60°C，让收尾最后一笔拉出更纤细锋利的花尖。'
+      title: '五项基本功都很扎实，可以往精致细节进阶',
+      detail: '杯口构图、花型完整度、黑白对比和奶泡细腻度都在线。想更上一层楼，可以试试控制牛奶温度在 55~60°C，让收尾最后一笔拉出更纤细锋利的花尖。'
     }
   }
 };
 
-export function getIssueBadgeLabel(issueId, geometry) {
-  if (issueId === 'offset_right') return `落点偏右 ${Math.round(Math.abs(geometry.offsetXNorm) * 100)}%`;
-  if (issueId === 'offset_left') return `落点偏左 ${Math.round(Math.abs(geometry.offsetXNorm) * 100)}%`;
-  if (issueId === 'offset_high') return `图案偏上 ${Math.round(Math.abs(geometry.offsetYNorm) * 100)}%`;
-  if (issueId === 'offset_low') return `图案偏下 ${Math.round(Math.abs(geometry.offsetYNorm) * 100)}%`;
-  if (issueId === 'tilted') return `轴线偏斜约 ${Math.abs(geometry.tiltDeg)}°`;
+export function getIssueBadgeLabel(issueId, geometry = {}) {
+  if (issueId === 'offset_right') return `落点偏右 ${Math.round(Math.abs(geometry.offsetXNorm || 0) * 100)}%`;
+  if (issueId === 'offset_left') return `落点偏左 ${Math.round(Math.abs(geometry.offsetXNorm || 0) * 100)}%`;
+  if (issueId === 'offset_high') return `图案偏上 ${Math.round(Math.abs(geometry.offsetYNorm || 0) * 100)}%`;
+  if (issueId === 'offset_low') return `图案偏下 ${Math.round(Math.abs(geometry.offsetYNorm || 0) * 100)}%`;
+  if (issueId === 'tilted') return `左右略歪斜`;
+  if (issueId === 'coarse_bubbles' && (geometry.macroBubbleCount || 0) >= 2) {
+    return `表面有 ${geometry.macroBubbleCount} 颗大泡`;
+  }
+  if (issueId === 'heavy_tail' && geometry.hasDripDot) {
+    return '收尾拖长尾带滴点';
+  }
   return ISSUE_SPECS[issueId]?.badge || '居中稳准';
 }
 
-export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry, issueId }) {
+export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {}, issueId }) {
   const pat = getPatternById(pattern);
   const verdict = getScoreVerdict(metrics.total);
   const praise = pickBestPraise(metrics, false);
   const spec = ISSUE_SPECS[issueId] || ISSUE_SPECS.great_next;
 
   const strengths = [praise.text];
-  if (metrics.contrast >= 82 && praise.clip !== 'praise_contrast') {
-    strengths.push('焦糖色油脂保留得挺饱满，画面层次清楚。');
-  } else if (metrics.texture >= 84 && praise.clip !== 'praise_texture') {
+  if (metrics.contrast >= 84 && praise.key !== 'contrast') {
+    strengths.push('焦糖色油脂底面保持得挺干净，黑白层次清楚。');
+  } else if (metrics.texture >= 86 && praise.key !== 'texture') {
     strengths.push('表面几乎看不到大泡，奶泡打得挺细腻。');
+  } else if ((metrics.definition ?? 0) >= 85 && praise.key !== 'definition') {
+    strengths.push('花瓣边缘利落，整体造型完整清晰。');
   }
 
   let nextCupFocus = spec.focus;
@@ -181,11 +222,38 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry, is
     } else if (pat.id === 'heart') {
       nextCupFocus = '大爱心已经拉得很稳啦！下一杯可以在出白时轻轻往前推一下再叠一层，挑战三层郁金香！';
     }
+  } else if (issueId === 'collapsed_shape' && pat.id === 'tulip') {
+    nextCupFocus = '郁金香推完第一层轻停半秒再往回退半厘米叠下一层，最后抬高缸嘴细流穿过，层次就不会糊在一起！';
+  } else if (issueId === 'collapsed_shape' && pat.id === 'solid') {
+    nextCupFocus = '出白时缸嘴稳稳贴在杯子正中心别乱晃，匀速加大流量，白泡自然就会长成规整大白圆！';
   }
 
-  const tips = [spec.primaryTip];
+  let primaryTip = { ...spec.primaryTip };
+  if (issueId === 'coarse_bubbles' && (geometry.macroBubbleCount || 0) >= 2) {
+    primaryTip = {
+      title: `油脂表面检测到约 ${geometry.macroBubbleCount} 颗明显大气泡`,
+      detail: spec.primaryTip.detail
+    };
+  } else if (issueId === 'heavy_tail' && geometry.hasDripDot) {
+    primaryTip = {
+      title: '收尾拖出细长白尾，并在杯沿附近留下滴点',
+      detail: spec.primaryTip.detail
+    };
+  } else if (issueId === 'collapsed_shape' && pat.id === 'tulip') {
+    primaryTip = {
+      title: '郁金香层间粘连或顶部花苞收塌',
+      detail: '推完第一、二层后稍微往回退半厘米并停顿半秒，再压入顶部小爱心；最后一定要把奶缸抬高 4~5 厘米用细流笔直穿透，才不会把花心扯塌粘成一片。'
+    };
+  } else if (issueId === 'collapsed_shape' && pat.id === 'solid') {
+    primaryTip = {
+      title: '白心形状偏散，还没聚成规整圆形',
+      detail: '倒奶时手腕稳住别来回晃动，融合到六分满后把奶缸嘴贴近正中心匀速推白，让白泡向四周均匀撑开，就能做出饱满的大白圆。'
+    };
+  }
 
-  // Add a targeted secondary tip if a real secondary nuance exists (e.g. slight rim bubbles or user foamFeel)
+  const tips = [primaryTip];
+
+  // Add targeted secondary nuance tips based on real CV detections
   if (foamFeel === 'thick' && issueId !== 'coarse_bubbles') {
     tips.push({
       title: '结合你的手感：奶泡偏厚怎么调',
@@ -196,15 +264,20 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry, is
       title: '结合你的手感：奶泡偏稀怎么调',
       detail: '刚开蒸汽时喷嘴贴近液面多听 2 秒轻柔进气声，倒奶前画圈摇匀再出图。'
     });
+  } else if ((geometry.macroBubbleCount || 0) >= 2 && issueId !== 'coarse_bubbles') {
+    tips.push({
+      title: `顺带消掉表面 ${geometry.macroBubbleCount} 颗明显小气泡`,
+      detail: '油脂周围还能看到几颗零星气泡，出图前把奶缸在桌面轻轻磕两下、摇匀，成品表面会更像丝绸。'
+    });
+  } else if ((geometry.tailSeverity || 0) >= 0.44 && issueId !== 'heavy_tail' && pat.id !== 'solid') {
+    tips.push({
+      title: '收尾可以再抬高一点，避免拖尾',
+      detail: '底部中轴略带一点白色收尾尾迹，拉断前左手先扶平杯子、右手再抬高两厘米，心尖/花茎会更干脆利落。'
+    });
   } else if (geometry.bubbleScore >= 1.7 && issueId !== 'coarse_bubbles') {
     tips.push({
       title: '顺带消一下表面小气泡',
       detail: '油脂边缘还能看到少量小气泡，拉花前记得把奶缸在桌面轻轻磕两下、摇匀，成品光泽会更像丝绸。'
-    });
-  } else if (Math.abs(geometry.tiltDeg) >= 8 && issueId !== 'tilted') {
-    tips.push({
-      title: `顺便注意中轴略斜（约 ${Math.abs(geometry.tiltDeg)}°）`,
-      detail: '倒奶前先让杯把对准自己右手边，左手端杯方向和右手缸嘴对齐，花型会更端正对称。'
     });
   } else if (pat.id === 'tulip' && issueId !== 'great_next') {
     tips.push({
