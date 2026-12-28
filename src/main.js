@@ -56,7 +56,8 @@ function showToast(message) {
 
 function applyAppearanceSettings() {
   document.body.classList.toggle('large-text', Boolean(state.settings.largeText));
-  voiceCoach.setRate(state.settings.speechRate || 0.95);
+  voiceCoach.setPersona(state.settings.voicePersona || 'xiaoxiao');
+  voiceCoach.setRate(state.settings.speechRate || 1.0);
   const bigBtn = document.querySelector('#btn-header-bigtext');
   if (bigBtn) {
     bigBtn.classList.toggle('active', Boolean(state.settings.largeText));

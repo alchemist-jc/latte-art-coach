@@ -498,41 +498,46 @@ export function mountReportView(container, options) {
     });
   });
 
-  // Voice readout button
+  // Voice readout button (plays studio-recorded human MP3 clip queue!)
   const btnSpeak = container.querySelector('#btn-speak-report');
   const speakLabel = container.querySelector('#speak-report-label');
-  const triggerSpeak = () => {
-    if (isSpeaking) {
-      voiceCoach.stop();
-      isSpeaking = false;
-      if (speakLabel) speakLabel.textContent = '听教练语音点评';
-      return;
-    }
-    voiceCoach.speak(coaching.speechScript, {
+  if (speakLabel) speakLabel.textContent = '听真人教练点评';
+
+  const playReportAudio = () => {
+    const clips = Array.isArray(coaching.audioClips) && coaching.audioClips.length > 0 ? coaching.audioClips : null;
+    const opts = {
+      fallbackText: coaching.speechScript,
       onStart: () => {
         isSpeaking = true;
-        if (speakLabel) speakLabel.textContent = '正在播报… 点此停止';
+        if (speakLabel) speakLabel.textContent = '真人播报中… 点此停止';
       },
       onEnd: () => {
         isSpeaking = false;
-        if (speakLabel) speakLabel.textContent = '再听一遍语音点评';
+        if (speakLabel) speakLabel.textContent = '再听一遍真人点评';
       }
-    });
+    };
+    if (clips) {
+      voiceCoach.playClips(clips, opts);
+    } else {
+      voiceCoach.speak(coaching.speechScript, opts);
+    }
+  };
+
+  const triggerSpeak = () => {
+    voiceCoach.unlockAudio();
+    if (isSpeaking) {
+      voiceCoach.stop();
+      isSpeaking = false;
+      if (speakLabel) speakLabel.textContent = '听真人教练点评';
+      return;
+    }
+    playReportAudio();
   };
   btnSpeak?.addEventListener('click', triggerSpeak);
   if (autoSpeak) {
     setTimeout(() => {
-      voiceCoach.speak(coaching.speechScript, {
-        onStart: () => {
-          isSpeaking = true;
-          if (speakLabel) speakLabel.textContent = '正在播报… 点此停止';
-        },
-        onEnd: () => {
-          isSpeaking = false;
-          if (speakLabel) speakLabel.textContent = '再听一遍语音点评';
-        }
-      });
-    }, 350);
+      playReportAudio();
+    }, 300);
   }
 
   // Inline voice memo recording

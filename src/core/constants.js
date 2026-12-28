@@ -127,6 +127,59 @@ export const SAMPLE_VIDEO = {
   url: './samples/pour-demo.mp4'
 };
 
+export const CALIBRATION_SAMPLES = [
+  {
+    id: 'cal-too-small',
+    title: '图案偏小（出白晚）',
+    subtitle: '融合太满才贴面，花心只有一小点',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'too_small',
+    url: './samples/cal-too-small.jpg'
+  },
+  {
+    id: 'cal-washed-out',
+    title: '底色发灰（融合脏）',
+    subtitle: '白泡提前浮散，黑白对比弱',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'washed_out',
+    url: './samples/cal-washed-out.jpg'
+  },
+  {
+    id: 'cal-coarse-bubbles',
+    title: '奶泡过厚起大泡',
+    subtitle: '像酸奶推不开，表面明显粗泡',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'coarse_bubbles',
+    url: './samples/cal-coarse-bubbles.jpg'
+  },
+  {
+    id: 'cal-thin-blurry',
+    title: '奶泡偏稀边缘散',
+    subtitle: '进气不足发水，花边模糊不清',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'thin_blurry',
+    url: './samples/cal-thin-blurry.jpg'
+  },
+  {
+    id: 'cal-heavy-tail',
+    title: '收尾没抬高拖粗尾',
+    subtitle: '水流太粗穿过底端，把心尖拖变形',
+    pattern: 'heart',
+    foamFeel: 'unknown',
+    expectedIssue: 'heavy_tail',
+    url: './samples/cal-heavy-tail.jpg'
+  }
+];
+
+export const VOICE_PERSONAS = [
+  { id: 'xiaoxiao', name: '温柔女教练 · 晓晓', desc: '亲切柔和、耐心鼓励，最贴近真人聊天感' },
+  { id: 'yunxi', name: '阳光男教练 · 云希', desc: '清晰沉稳、温暖自然，像咖啡馆老师傅陪练' }
+];
+
 export const CHINA_LLM_PRESETS = [
   {
     id: 'qwen',

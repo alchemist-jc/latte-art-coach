@@ -1,13 +1,23 @@
 /**
- * Mandarin Voice Coach (TTS + Speech Recognition + Audio Memo Recorder)
- * Uses native browser APIs with graceful fallbacks — 100% offline-friendly in Mainland China.
+ * Natural Human Voice Coach Engine
+ * Priority 1: Studio-recorded Neural Human MP3 clips (./audio/xiaoxiao/ or ./audio/yunxi/) — 100% offline, zero AI robot tone!
+ * Priority 2: Gentle Web Audio chimes as rhythm cue backup.
+ * Priority 3: Browser SpeechSynthesis fallback ONLY for arbitrary custom text without pre-recorded audio.
  */
+
+const SILENT_WAV =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 class VoiceManager {
   constructor() {
     this.speaking = false;
-    this.rate = 0.95;
+    this.rate = 1.0;
+    this.persona = 'xiaoxiao'; // 'xiaoxiao' (warm female) | 'yunxi' (warm male)
     this.preferredVoice = null;
+    this._audio = null;
+    this._unlocked = false;
+    this._playToken = 0;
+    this._gapTimer = null;
     this._initVoices();
   }
 
@@ -15,9 +25,8 @@ class VoiceManager {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const pick = () => {
       const voices = window.speechSynthesis.getVoices() || [];
-      // Prefer crisp Mainland Chinese voices
       this.preferredVoice =
-        voices.find((v) => /zh[-_]?CN/i.test(v.lang) && /Xiaoxiao|Tingting|Sinji|Google|Microsoft|Chinese/i.test(v.name)) ||
+        voices.find((v) => /zh[-_]?CN/i.test(v.lang) && /Natural|Neural|Online|Xiaoxiao|Yunxi|Tingting/i.test(v.name)) ||
         voices.find((v) => /zh[-_]?CN/i.test(v.lang)) ||
         voices.find((v) => /^zh/i.test(v.lang)) ||
         null;
@@ -26,16 +35,74 @@ class VoiceManager {
     window.speechSynthesis.onvoiceschanged = pick;
   }
 
+  _ensureAudioElement() {
+    if (!this._audio && typeof Audio !== 'undefined') {
+      const el = new Audio();
+      el.preload = 'auto';
+      el.playsInline = true;
+      this._audio = el;
+    }
+    return this._audio;
+  }
+
+  /**
+   * Call synchronously inside a user tap handler on iOS Safari / Android Chrome
+   * so queued human MP3 playback and timer-driven voice coach cues are blessed by the browser.
+   */
+  unlockAudio() {
+    const el = this._ensureAudioElement();
+    if (el && !this._unlocked) {
+      try {
+        el.src = SILENT_WAV;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            el.pause();
+            this._unlocked = true;
+          }).catch(() => {});
+        }
+      } catch {}
+    }
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        if (!this._audioCtx) this._audioCtx = new AudioCtx();
+        if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      }
+    } catch {}
+  }
+
   setRate(rate) {
-    this.rate = Number(rate) || 0.95;
+    const num = Number(rate);
+    this.rate = Number.isFinite(num) && num >= 0.7 && num <= 1.35 ? num : 1.0;
+    if (this._audio) {
+      this._audio.playbackRate = this.rate;
+    }
+  }
+
+  setPersona(persona) {
+    this.persona = persona === 'yunxi' ? 'yunxi' : 'xiaoxiao';
   }
 
   isTtsSupported() {
-    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+    return typeof Audio !== 'undefined' || (typeof window !== 'undefined' && 'speechSynthesis' in window);
   }
 
   stop() {
-    if (this.isTtsSupported()) {
+    this._playToken++;
+    if (this._gapTimer) {
+      clearTimeout(this._gapTimer);
+      this._gapTimer = null;
+    }
+    if (this._audio) {
+      try {
+        this._audio.pause();
+        this._audio.onended = null;
+        this._audio.onerror = null;
+        this._audio.currentTime = 0;
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     this.speaking = false;
@@ -56,7 +123,7 @@ class VoiceManager {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, now + i * 0.11);
         gain.gain.setValueAtTime(0.001, now + i * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.11, now + i * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.09, now + i * 0.11 + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.22);
         osc.connect(gain);
         gain.connect(ctx.destination);
@@ -66,9 +133,96 @@ class VoiceManager {
     } catch {}
   }
 
-  speak(text, { rate, onStart, onEnd } = {}) {
-    if (!text) return;
-    if (!this.isTtsSupported()) {
+  /**
+   * Play a sequence of natural studio-recorded human MP3 clips with warm breath pauses.
+   */
+  async playClips(clipIds, { fallbackText = '', rate, persona, onStart, onEnd } = {}) {
+    if (!Array.isArray(clipIds) || clipIds.length === 0) {
+      if (fallbackText) return this.speakFallbackText(fallbackText, { rate, onStart, onEnd });
+      onEnd?.();
+      return;
+    }
+
+    this.stop();
+    const token = this._playToken;
+    const activePersona = persona || this.persona || 'xiaoxiao';
+    const activeRate = rate || this.rate || 1.0;
+    const audio = this._ensureAudioElement();
+
+    if (!audio) {
+      return this.speakFallbackText(fallbackText, { rate: activeRate, onStart, onEnd });
+    }
+
+    this.speaking = true;
+    onStart?.();
+
+    for (let i = 0; i < clipIds.length; i++) {
+      if (token !== this._playToken) return;
+      const clipId = clipIds[i];
+      const url = `./audio/${activePersona}/${clipId}.mp3`;
+
+      const status = await new Promise((resolve) => {
+        audio.onended = () => resolve('ok');
+        audio.onerror = () => resolve('error');
+        audio.src = url;
+        audio.playbackRate = activeRate;
+        if ('preservesPitch' in audio) audio.preservesPitch = true;
+        if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              this._unlocked = true;
+            })
+            .catch((err) => {
+              if (err && err.name === 'NotAllowedError') resolve('blocked');
+              else resolve('error');
+            });
+        }
+      });
+
+      if (token !== this._playToken) return;
+
+      if (status === 'blocked') {
+        // Mobile autoplay blocked before tap: NEVER fall back to robotic TTS; keep button clean for 1-tap human playback!
+        this.speaking = false;
+        onEnd?.();
+        return;
+      }
+
+      if (status === 'error') {
+        this.speaking = false;
+        if (fallbackText) {
+          return this.speakFallbackText(fallbackText, { rate: activeRate, onStart, onEnd });
+        }
+        onEnd?.();
+        return;
+      }
+
+      // Natural human breath pause (180ms) between sentences
+      if (i < clipIds.length - 1) {
+        await new Promise((resolve) => {
+          this._gapTimer = setTimeout(resolve, 180);
+        });
+      }
+    }
+
+    if (token === this._playToken) {
+      this.speaking = false;
+      onEnd?.();
+    }
+  }
+
+  playClip(clipId, opts = {}) {
+    return this.playClips([clipId], opts);
+  }
+
+  /**
+   * Fallback to browser SpeechSynthesis ONLY for arbitrary custom text (e.g. custom China LLM output).
+   */
+  speakFallbackText(text, { rate, onStart, onEnd } = {}) {
+    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       onEnd?.();
       return;
     }
@@ -94,6 +248,13 @@ class VoiceManager {
     };
     window.speechSynthesis.speak(utter);
   }
+
+  speak(text, opts = {}) {
+    if (opts.clips && opts.clips.length > 0) {
+      return this.playClips(opts.clips, { ...opts, fallbackText: text });
+    }
+    return this.speakFallbackText(text, opts);
+  }
 }
 
 export const voiceCoach = new VoiceManager();
@@ -117,7 +278,6 @@ export class VoiceMemoRecorder {
     this.transcript = '';
     this.chunks = [];
 
-    // 1. Start SpeechRecognition if browser supports it (Chrome / Edge / Android WebView)
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRec) {
       try {
@@ -133,16 +293,13 @@ export class VoiceMemoRecorder {
           this.transcript = text.trim();
           onTranscript?.(this.transcript);
         };
-        this.recognition.onerror = () => {
-          // Non-fatal: MediaRecorder audio still works offline!
-        };
+        this.recognition.onerror = () => {};
         this.recognition.start();
       } catch {
         this.recognition = null;
       }
     }
 
-    // 2. Start MediaRecorder so voice audio is genuinely saved even offline without STT
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -159,7 +316,7 @@ export class VoiceMemoRecorder {
         this.recording = true;
         onStatus?.('recording');
         return true;
-      } catch (err) {
+      } catch {
         if (this.recognition) {
           this.recording = true;
           onStatus?.('recording');

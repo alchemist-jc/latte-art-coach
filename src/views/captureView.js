@@ -1,5 +1,6 @@
 import { analyzePhotoSource, analyzeVideoSource } from '../core/analyzer.js';
 import {
+  CALIBRATION_SAMPLES,
   FOAM_FEELS,
   PATTERNS,
   SAMPLE_PHOTOS,
@@ -136,6 +137,7 @@ export function renderCaptureView(container, ctx) {
       const inp = sheet.querySelector(selector);
       if (!inp) return;
       inp.addEventListener('click', () => {
+        voiceCoach.unlockAudio();
         inp.value = '';
       });
       inp.addEventListener('change', (e) => {
@@ -303,6 +305,25 @@ export function renderCaptureView(container, ctx) {
               </div>
             </button>
           </div>
+
+          <details id="calibration-drawer" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-subtle);">
+            <summary style="cursor:pointer;font-size:var(--text-sm);font-weight:700;color:var(--accent-deep);padding:4px 0;">
+              🧪 查看 5 种典型拉花失误校准样本（点开可逐个试听真人针对性诊断）
+            </summary>
+            <div class="sample-strip" style="margin-top:10px;">
+              ${CALIBRATION_SAMPLES.map(
+                (cs) => `
+                <button type="button" class="sample-card" data-cal-sample="${cs.id}" id="btn-${cs.id}">
+                  <img class="sample-thumb" src="${cs.url}" alt="${escapeHtml(cs.title)}" />
+                  <div>
+                    <div class="sample-title">${escapeHtml(cs.title)}</div>
+                    <div class="sample-sub">${escapeHtml(cs.subtitle)}</div>
+                  </div>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </details>
         </section>
       </div>
     `;
@@ -567,7 +588,20 @@ export function renderCaptureView(container, ctx) {
     // Built-in real sample photos
     container.querySelectorAll('[data-sample-photo]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        voiceCoach.unlockAudio();
         const sample = SAMPLE_PHOTOS.find((s) => s.id === btn.dataset.samplePhoto);
+        if (!sample) return;
+        selectedPattern = sample.pattern;
+        selectedFoam = sample.foamFeel;
+        runPhotoAnalysis(sample.url, sample.pattern, sample.foamFeel);
+      });
+    });
+
+    // Built-in 5 calibrated failure samples
+    container.querySelectorAll('[data-cal-sample]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        voiceCoach.unlockAudio();
+        const sample = CALIBRATION_SAMPLES.find((s) => s.id === btn.dataset.calSample);
         if (!sample) return;
         selectedPattern = sample.pattern;
         selectedFoam = sample.foamFeel;
@@ -577,6 +611,7 @@ export function renderCaptureView(container, ctx) {
 
     // Built-in real 9-second pouring video
     container.querySelector('#btn-sample-video')?.addEventListener('click', () => {
+      voiceCoach.unlockAudio();
       selectedPattern = SAMPLE_VIDEO.pattern;
       selectedFoam = SAMPLE_VIDEO.foamFeel;
       runVideoAnalysis(SAMPLE_VIDEO.url, SAMPLE_VIDEO.pattern, SAMPLE_VIDEO.foamFeel);

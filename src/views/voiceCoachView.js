@@ -218,8 +218,11 @@ export function renderVoiceCoachView(container, ctx) {
     activeStepIdx = -1;
     render();
 
+    voiceCoach.unlockAudio();
     voiceCoach.playChime('tick');
-    voiceCoach.speak(`准备练习${pat.name}。请倾斜咖啡杯四十五度，三、二、一！`);
+    voiceCoach.playClip(`coach_prep_${pat.id}`, {
+      fallbackText: `好，咱们来练${pat.name}。请倾斜咖啡杯，三、二、一！`
+    });
 
     tickTimer = setInterval(() => {
       if (!running) return;
@@ -234,7 +237,7 @@ export function renderVoiceCoachView(container, ctx) {
         elapsed = 0;
         activeStepIdx = 0;
         voiceCoach.playChime('phase');
-        voiceCoach.speak(`开始！${steps[0].cue}`);
+        voiceCoach.playClip(`coach_${pat.id}_0`, { fallbackText: `开始！${steps[0].cue}` });
         render();
         return;
       }
@@ -245,7 +248,9 @@ export function renderVoiceCoachView(container, ctx) {
         finished = true;
         activeStepIdx = steps.length - 1;
         voiceCoach.playChime('done');
-        voiceCoach.speak('完成啦！这杯拉得真稳，快拍张照片让教练给你打分吧！');
+        voiceCoach.playClip('coach_done', {
+          fallbackText: '完成啦！这杯拉得真稳，快拍张照片让教练给你打分吧！'
+        });
         render();
         return;
       }
@@ -254,7 +259,7 @@ export function renderVoiceCoachView(container, ctx) {
       if (nextIdx !== -1 && nextIdx !== activeStepIdx) {
         activeStepIdx = nextIdx;
         voiceCoach.playChime('phase');
-        voiceCoach.speak(steps[nextIdx].cue);
+        voiceCoach.playClip(`coach_${pat.id}_${nextIdx}`, { fallbackText: steps[nextIdx].cue });
       }
       render();
     }, 1000);

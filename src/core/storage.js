@@ -8,7 +8,8 @@ const STORE_META = 'meta';
 
 export const DEFAULT_SETTINGS = {
   autoSpeak: true,
-  speechRate: 0.95,
+  voicePersona: 'xiaoxiao',
+  speechRate: 1.0,
   largeText: false,
   weeklyGoal: 5,
   defaultPattern: 'heart',

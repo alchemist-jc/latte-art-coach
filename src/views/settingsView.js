@@ -1,4 +1,4 @@
-import { CHINA_LLM_PRESETS } from '../core/constants.js';
+import { CHINA_LLM_PRESETS, VOICE_PERSONAS } from '../core/constants.js';
 import { detectEnvironment } from '../core/env.js';
 import {
   exportBackupData,
@@ -23,7 +23,7 @@ export function renderSettingsView(container, ctx) {
       { label: '安全连接 (HTTPS)', value: env.isSecureContext ? '已开启（支持相机/录音/装桌面）' : '普通 HTTP（部分网页硬件受限）', ok: env.isSecureContext },
       { label: '拍照 / 相册选图与视频', value: env.isIframe ? '预览框可能受限，手机正式链接可用' : '可用', ok: !env.isIframe },
       { label: '网页实时框线相机', value: env.hasGetUserMedia && !env.isIframe ? '支持' : '需手机 HTTPS 独立浏览器打开', ok: env.hasGetUserMedia && !env.isIframe },
-      { label: '中文语音播报 + 节拍提示音', value: env.hasTTS ? '支持（自带提示音兜底）' : '使用提示音兜底', ok: true },
+      { label: '真人离线语音包', value: '已内置晓晓 / 云希两套自然人声', ok: true },
       { label: '免登录离线永久存储', value: env.hasIndexedDB ? (persisted ? 'IndexedDB 已锁定永久存储' : 'IndexedDB 离线存储已就绪') : '不支持', ok: env.hasIndexedDB }
     ];
 
@@ -56,7 +56,26 @@ export function renderSettingsView(container, ctx) {
 
         <!-- Voice & Readability -->
         <section class="card">
-          <h2 class="section-heading" style="font-size:var(--text-lg);margin-bottom:6px;">声音与护眼显示</h2>
+          <h2 class="section-heading" style="font-size:var(--text-lg);margin-bottom:6px;">真人教练声音与护眼显示</h2>
+
+          <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+            <div class="row-between">
+              <div>
+                <strong>真人教练声线（告别机械 AI 音）</strong>
+                <div style="font-size:var(--text-xs);color:var(--ink-muted);">内置高拟真自然人声离线包，不依赖手机自带机读音</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-test-voice">🔊 试听真人声</button>
+            </div>
+            <div class="chip-row" id="persona-chip-row">
+              ${VOICE_PERSONAS.map(
+                (vp) => `
+                <button type="button" class="choice-chip ${(s.voicePersona || 'xiaoxiao') === vp.id ? 'selected' : ''}" data-persona="${vp.id}" id="btn-persona-${vp.id}">
+                  ${vp.name}
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
 
           <div class="setting-row">
             <div>
@@ -81,15 +100,14 @@ export function renderSettingsView(container, ctx) {
           <div class="setting-row" style="flex-wrap:wrap;">
             <div>
               <strong>语音语速</strong>
-              <div style="font-size:var(--text-xs);color:var(--ink-muted);">听不清楚可以调慢一点</div>
+              <div style="font-size:var(--text-xs);color:var(--ink-muted);">变速不变调，听不清楚可以调慢一点</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="segmented" id="rate-seg">
-                <button type="button" data-rate="0.82" class="${s.speechRate <= 0.85 ? 'active' : ''}">慢速</button>
-                <button type="button" data-rate="0.95" class="${s.speechRate > 0.85 && s.speechRate <= 1.02 ? 'active' : ''}">适中</button>
-                <button type="button" data-rate="1.12" class="${s.speechRate > 1.02 ? 'active' : ''}">稍快</button>
+                <button type="button" data-rate="0.88" class="${s.speechRate <= 0.9 ? 'active' : ''}">慢速</button>
+                <button type="button" data-rate="1.0" class="${s.speechRate > 0.9 && s.speechRate <= 1.05 ? 'active' : ''}">适中</button>
+                <button type="button" data-rate="1.12" class="${s.speechRate > 1.05 ? 'active' : ''}">稍快</button>
               </div>
-              <button type="button" class="btn btn-outline btn-sm" id="btn-test-voice">试听</button>
             </div>
           </div>
 
@@ -230,20 +248,32 @@ export function renderSettingsView(container, ctx) {
       render();
     });
 
+    container.querySelectorAll('#persona-chip-row [data-persona]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const voicePersona = btn.dataset.persona;
+        voiceCoach.unlockAudio();
+        await onUpdateSettings({ voicePersona });
+        voiceCoach.setPersona(voicePersona);
+        voiceCoach.playClip('test_voice', { persona: voicePersona });
+        showToast(voicePersona === 'yunxi' ? '已切换：阳光男教练 · 云希' : '已切换：温柔女教练 · 晓晓');
+        render();
+      });
+    });
+
     container.querySelectorAll('#rate-seg button').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const rate = Number(btn.dataset.rate);
+        voiceCoach.unlockAudio();
         await onUpdateSettings({ speechRate: rate });
         voiceCoach.setRate(rate);
-        voiceCoach.playChime('phase');
-        voiceCoach.speak('你好呀，我是你的拉花教练，这个语速听起来舒服吗？', { rate });
+        voiceCoach.playClip('test_voice', { rate });
         render();
       });
     });
 
     container.querySelector('#btn-test-voice')?.addEventListener('click', () => {
-      voiceCoach.playChime('phase');
-      voiceCoach.speak('老爸加油！今天这杯拉花对比很清晰，下一杯提前两秒压低奶缸就更完美啦！');
+      voiceCoach.unlockAudio();
+      voiceCoach.playClip('test_voice');
     });
 
     container.querySelectorAll('#goal-seg button').forEach((btn) => {

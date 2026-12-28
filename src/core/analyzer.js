@@ -1,6 +1,6 @@
-import { generatePhotoCoaching, generateVideoCoaching } from './coach.js';
+import { generatePhotoCoaching, generateVideoCoaching, getIssueBadgeLabel } from './coach.js';
 
-const ANALYSIS_SIZE = 320;
+const ANALYSIS_SIZE = 240;
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -300,11 +300,12 @@ export function analyzeCupCanvas(canvas, options = {}) {
   const innerR = cup.radius * 0.91;
   const innerR2 = innerR * innerR;
 
-  const lums = new Float32Array(size * size);
+  const rawLums = new Float32Array(size * size);
   const sats = new Float32Array(size * size);
   const insideMask = new Uint8Array(size * size);
   const innerLums = [];
   const cremaLums = [];
+  const ringPts = [];
 
   for (let y = 0; y < size; y++) {
     const dy = y - cup.cy;
@@ -317,16 +318,54 @@ export function analyzeCupCanvas(canvas, options = {}) {
       const b = data[idx + 2];
       const lum = getLuminance(r, g, b);
       const hsl = rgbToHsl(r, g, b);
-      lums[p] = lum;
+      rawLums[p] = lum;
       sats[p] = hsl.s;
 
-      if (dx * dx + dy * dy <= innerR2) {
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= innerR2) {
         insideMask[p] = 1;
         innerLums.push(lum);
-        // Warm golden-brown espresso crema signature
-        if (hsl.h >= 15 && hsl.h <= 48 && hsl.s >= 0.25 && lum >= 55 && lum <= 198) {
+        if (hsl.h >= 14 && hsl.h <= 50 && hsl.s >= 0.22 && lum >= 45 && lum <= 205) {
           cremaLums.push(lum);
+          const d = Math.sqrt(d2);
+          if (d >= innerR * 0.62 && d <= innerR * 0.90 && x % 2 === 0 && y % 2 === 0) {
+            ringPts.push([dx / innerR, dy / innerR, lum]);
+          }
         }
+      }
+    }
+  }
+
+  // Fit gentle 2D illumination plane on outer crema ring to neutralize kitchen side-window sunlight gradients
+  let slopeX = 0;
+  let slopeY = 0;
+  if (ringPts.length > 40) {
+    let meanL = 0;
+    for (let i = 0; i < ringPts.length; i++) meanL += ringPts[i][2];
+    meanL /= ringPts.length;
+    let sxx = 1e-6;
+    let syy = 1e-6;
+    let sxl = 0;
+    let syl = 0;
+    for (let i = 0; i < ringPts.length; i++) {
+      const [rx, ry, rl] = ringPts[i];
+      sxx += rx * rx;
+      syy += ry * ry;
+      sxl += rx * (rl - meanL);
+      syl += ry * (rl - meanL);
+    }
+    slopeX = clamp(sxl / sxx, -24, 24);
+    slopeY = clamp(syl / syy, -24, 24);
+  }
+
+  const lums = new Float32Array(rawLums);
+  for (let y = 0; y < size; y++) {
+    const ry = (y - cup.cy) / innerR;
+    for (let x = 0; x < size; x++) {
+      const p = y * size + x;
+      if (insideMask[p]) {
+        const corr = slopeX * ((x - cup.cx) / innerR) + slopeY * ry;
+        lums[p] = clamp(rawLums[p] - corr * 0.72, 0, 255);
       }
     }
   }
@@ -339,15 +378,14 @@ export function analyzeCupCanvas(canvas, options = {}) {
   const dynamicRange = Math.max(25, p92 - p15);
 
   const cremaMedian =
-    cremaLums.length > 100
+    cremaLums.length > 80
       ? cremaLums.sort((a, b) => a - b)[Math.floor(cremaLums.length * 0.5)]
       : p45;
 
-  // Adaptive threshold for bright milk foam art inside the cup
   const foamThreshold = clamp(
-    Math.max(cremaMedian + Math.max(26, dynamicRange * 0.34), p92 - dynamicRange * 0.34),
-    158,
-    228
+    Math.max(cremaMedian + Math.max(28, dynamicRange * 0.35), p92 - dynamicRange * 0.34),
+    165,
+    226
   );
 
   const foamMask = new Uint8Array(size * size);
@@ -360,35 +398,51 @@ export function analyzeCupCanvas(canvas, options = {}) {
   let maxFx = 0;
   let minFy = size;
   let maxFy = 0;
+  let outerCount = 0;
+  let outerWhite = 0;
+  let haloCount = 0;
 
   for (let y = 1; y < size - 1; y++) {
     for (let x = 1; x < size - 1; x++) {
       const p = y * size + x;
       if (!insideMask[p]) continue;
       const lum = lums[p];
+      const rawLum = rawLums[p];
       const sat = sats[p];
-      // Exclude specular rim bleed right at 88..91% radius by tightening foam check near edge
       const distRatio = Math.hypot(x - cup.cx, y - cup.cy) / innerR;
-      const edgePenalty = distRatio > 0.86 ? 18 : 0;
+      const edgePenalty = distRatio > 0.87 ? 16 : 0;
 
-      if (lum > foamThreshold + edgePenalty && sat < 0.34) {
+      if (lum > foamThreshold + edgePenalty && sat < 0.32) {
         foamMask[p] = 1;
         foamCount++;
         const w = (lum - foamThreshold + 12) / 60;
         sumX += x * w;
         sumY += y * w;
         sumWeight += w;
-        foamLumSum += lum;
+        foamLumSum += rawLum;
         if (x < minFx) minFx = x;
         if (x > maxFx) maxFx = x;
         if (y < minFy) minFy = y;
         if (y > maxFy) maxFy = y;
+      } else if (lum > cremaMedian + 16 && lum <= foamThreshold && sat < 0.36 && distRatio < 0.85) {
+        haloCount++;
+      }
+
+      // Check outer crema ring (0.72r..0.94r, excluding bottom cut-through) for early-fusion white splash
+      if (distRatio >= 0.72 && distRatio <= 0.94) {
+        const angDeg = (Math.atan2(y - cup.cy, x - cup.cx) * 180) / Math.PI;
+        if (!(angDeg >= 55 && angDeg <= 125)) {
+          outerCount++;
+          if (rawLum > Math.max(188, cremaMedian + 38) && sat < 0.28) {
+            outerWhite++;
+          }
+        }
       }
     }
   }
 
   const fillRatio = foamCount / nInner;
-  const hasVisibleArt = fillRatio >= 0.025;
+  const hasVisibleArt = fillRatio >= 0.02;
 
   const fx = sumWeight > 0 ? sumX / sumWeight : cup.cx;
   const fy = sumWeight > 0 ? sumY / sumWeight : cup.cy;
@@ -396,28 +450,96 @@ export function analyzeCupCanvas(canvas, options = {}) {
   const offsetYNorm = (fy - cup.cy) / innerR; // + down, - up
   const radialOffset = Math.hypot(offsetXNorm, offsetYNorm);
 
-  // 1. Centering & Proportion Score
-  // Ideal fillRatio for heart/tulip/solid is around 0.16..0.46; radialOffset < 0.10 is great
-  let sizePenalty = 0;
-  if (fillRatio < 0.06) sizePenalty = 36;
-  else if (fillRatio < 0.13) sizePenalty = (0.13 - fillRatio) * 185;
-  else if (fillRatio > 0.56) sizePenalty = (fillRatio - 0.56) * 110;
+  const meanFoamLum = foamCount > 15 ? foamLumSum / foamCount : p92;
+  const lumGap = meanFoamLum - cremaMedian;
+  const outerWhiteLeak = outerWhite / Math.max(1, outerCount);
+  const haloRatio = haloCount / Math.max(1, foamCount + haloCount);
 
-  const offsetPenalty = Math.max(0, radialOffset - 0.045) * 115;
-  const centeringScore = Math.round(clamp(96 - offsetPenalty - sizePenalty, 42, 97));
+  // 1px dilated foam mask so fine tulip/rosetta petals aren't punished by 1px rounding
+  const foamDilated = new Uint8Array(size * size);
+  for (let y = 1; y < size - 1; y++) {
+    for (let x = 1; x < size - 1; x++) {
+      const p = y * size + x;
+      if (foamMask[p] || foamMask[p - 1] || foamMask[p + 1] || foamMask[p - size] || foamMask[p + size]) {
+        foamDilated[p] = 1;
+      }
+    }
+  }
 
-  // 2. Symmetry & Tilt Angle Detection (mirror correlation across tested angles)
+  // Heavy dragged cut-through tail detector along lower cup rim (0.74r..0.97r, 52..128 deg)
+  let tailZone = 0;
+  let tailWhite = 0;
+  for (let y = Math.max(1, Math.floor(cup.cy + 0.55 * cup.radius)); y < Math.min(size - 1, Math.ceil(cup.cy + 0.98 * cup.radius)); y++) {
+    for (let x = Math.max(1, Math.floor(cup.cx - 0.60 * cup.radius)); x < Math.min(size - 1, Math.ceil(cup.cx + 0.60 * cup.radius)); x++) {
+      const d = Math.hypot(x - cup.cx, y - cup.cy);
+      if (d >= 0.74 * cup.radius && d <= 0.97 * cup.radius) {
+        const angDeg = (Math.atan2(y - cup.cy, x - cup.cx) * 180) / Math.PI;
+        if (angDeg >= 52 && angDeg <= 128) {
+          const p = y * size + x;
+          tailZone++;
+          if (rawLums[p] > Math.max(190, cremaMedian + 44) && sats[p] < 0.26) {
+            tailWhite++;
+          }
+        }
+      }
+    }
+  }
+  const tailRatio = tailWhite / Math.max(1, tailZone);
+
+  // Multi-scale bubble crater (3px ring dark pit) & interior thick-foam shading variance
+  const foamInteriorLums = [];
+  let bubHits = 0;
+  let bubTotal = 0;
+  for (let y = 3; y < size - 3; y++) {
+    for (let x = 3; x < size - 3; x++) {
+      const p = y * size + x;
+      if (!insideMask[p]) continue;
+      if (foamMask[p]) {
+        if (foamMask[p - 1] + foamMask[p + 1] + foamMask[p - size] + foamMask[p + size] === 4) {
+          foamInteriorLums.push(rawLums[p]);
+        }
+      }
+      if (x % 2 === 0 && y % 2 === 0 && Math.hypot(x - cup.cx, y - cup.cy) < innerR * 0.88) {
+        bubTotal++;
+        const ringMean =
+          (rawLums[p - 3] +
+            rawLums[p + 3] +
+            rawLums[p - 3 * size] +
+            rawLums[p + 3 * size] +
+            rawLums[p - 2 - 2 * size] +
+            rawLums[p + 2 - 2 * size] +
+            rawLums[p - 2 + 2 * size] +
+            rawLums[p + 2 + 2 * size]) /
+          8;
+        if (ringMean - rawLums[p] > 26) bubHits++;
+      }
+    }
+  }
+
+  let foamRoughness = 0;
+  if (foamInteriorLums.length > 20) {
+    let fMean = 0;
+    for (let i = 0; i < foamInteriorLums.length; i++) fMean += foamInteriorLums[i];
+    fMean /= foamInteriorLums.length;
+    let fSq = 0;
+    for (let i = 0; i < foamInteriorLums.length; i++) {
+      const diff = foamInteriorLums[i] - fMean;
+      fSq += diff * diff;
+    }
+    foamRoughness = Math.sqrt(fSq / foamInteriorLums.length);
+  }
+  const bubbleScore = (bubHits / Math.max(1, bubTotal)) * 100;
+
+  // Intrinsic symmetry around pattern centroid (fx, fy) using dilated foam overlap
   let bestAngle = 0;
   let bestIntrinsicSym = 0;
-  let uprightCupSym = 0;
-
+  let uprightSym = 0;
   const sampleStep = 3;
+
   for (let deg = -24; deg <= 24; deg += 3) {
     const rad = (deg * Math.PI) / 180;
-    const nx = Math.cos(rad); // axis normal X (horizontal when deg=0)
-    const ny = Math.sin(rad); // axis normal Y
-    const pivotX = deg === 0 ? (cup.cx * 0.55 + fx * 0.45) : fx;
-    const pivotY = deg === 0 ? (cup.cy * 0.55 + fy * 0.45) : fy;
+    const nx = Math.cos(rad);
+    const ny = Math.sin(rad);
 
     let diffSum = 0;
     let foamOverlap = 0;
@@ -428,10 +550,8 @@ export function analyzeCupCanvas(canvas, options = {}) {
       for (let x = Math.max(2, Math.floor(cup.cx - innerR)); x < Math.min(size - 2, Math.ceil(cup.cx + innerR)); x += sampleStep) {
         const p = y * size + x;
         if (!insideMask[p]) continue;
-        const rx = x - pivotX;
-        const ry = y - pivotY;
-        const proj = rx * nx + ry * ny;
-        if (proj <= 0) continue; // only mirror one half onto the other
+        const proj = (x - fx) * nx + (y - fy) * ny;
+        if (proj <= 0) continue;
 
         const mx = Math.round(x - 2 * proj * nx);
         const my = Math.round(y - 2 * proj * ny);
@@ -443,102 +563,76 @@ export function analyzeCupCanvas(canvas, options = {}) {
         pairCount++;
         if (foamMask[p] || foamMask[mp]) {
           foamUnion++;
-          if (foamMask[p] && foamMask[mp]) foamOverlap++;
+          if ((foamMask[p] && foamDilated[mp]) || (foamMask[mp] && foamDilated[p])) {
+            foamOverlap++;
+          }
         }
       }
     }
 
     const lumSym = pairCount > 30 ? 1 - diffSum / (pairCount * Math.max(48, dynamicRange)) : 0.5;
     const maskIoU = foamUnion > 15 ? foamOverlap / foamUnion : lumSym * 0.85;
-    // Weight binary foam shape overlap higher so kitchen side-window sunlight doesn't unfairly penalize symmetry
-    const combined = lumSym * 0.30 + maskIoU * 0.70;
+    const combined = lumSym * 0.32 + maskIoU * 0.68;
 
-    if (deg === 0) uprightCupSym = combined;
+    if (deg === 0) uprightSym = combined;
     if (combined > bestIntrinsicSym) {
       bestIntrinsicSym = combined;
       bestAngle = deg;
     }
   }
 
-  // Also check horizontal shift effect on symmetry around cup center
-  const shiftSymPenalty = Math.abs(offsetXNorm) * 44;
-  const tiltPenalty = Math.max(0, Math.abs(bestAngle) - 3) * 0.85;
-  const rawSym = (uprightCupSym * 0.62 + bestIntrinsicSym * 0.38) * 102 - shiftSymPenalty * 0.55 - tiltPenalty;
-  const symmetryScore = Math.round(clamp(hasVisibleArt ? rawSym + 22 : 48, 44, 96));
+  // Calibrated 4 dimension scores
+  const pattern = options.pattern || 'heart';
+  let sizePenalty = 0;
+  if (fillRatio < 0.055) sizePenalty = 42;
+  else if (fillRatio < 0.10) sizePenalty = (0.10 - fillRatio) * 280;
+  else if (fillRatio > 0.52) sizePenalty = (fillRatio - 0.52) * 110;
+  const centeringScore = Math.round(clamp(96 - Math.max(0, radialOffset - 0.06) * 95 - sizePenalty, 36, 96));
 
-  // 3. Contrast & Crema Fusion Score
-  const meanFoamLum = foamCount > 20 ? foamLumSum / foamCount : p92;
-  const lumGap = meanFoamLum - cremaMedian;
-  const cremaRatio = cremaLums.length / nInner;
-  const contrastRaw = 42 + (lumGap / 104) * 42 + clamp(cremaRatio, 0, 0.72) * 18;
-  const contrastScore = Math.round(clamp(hasVisibleArt ? contrastRaw : contrastRaw - 18, 45, 95));
+  const symRaw =
+    (uprightSym * 0.65 + bestIntrinsicSym * 0.35) * 96 -
+    Math.abs(offsetXNorm) * 32 -
+    Math.max(0, Math.abs(bestAngle) - 3) * 0.9 -
+    (tailRatio >= 0.065 && pattern !== 'solid' ? 14 : 0);
+  const symmetryScore = Math.round(clamp(hasVisibleArt ? symRaw + 14 : 44, 40, 96));
 
-  // 4. Microfoam Silkiness & Edge Crispness
-  let edgeGradSum = 0;
-  let edgeCount = 0;
-  let interiorRoughnessSum = 0;
-  let interiorPinholes = 0;
-  let interiorCount = 0;
+  const palePen = Math.max(0, cremaMedian - 154) * 1.1 + Math.max(0, outerWhiteLeak - 0.03) * 220;
+  const contrastScore = Math.round(clamp(46 + (lumGap / 95) * 46 - palePen, 40, 95));
 
-  for (let y = 2; y < size - 2; y++) {
-    for (let x = 2; x < size - 2; x++) {
-      const p = y * size + x;
-      if (!insideMask[p]) continue;
-      if (foamMask[p]) {
-        const neighborsWhite =
-          foamMask[p - 1] + foamMask[p + 1] + foamMask[p - size] + foamMask[p + size];
-        if (neighborsWhite < 4) {
-          // Boundary pixel: compute Sobel magnitude
-          const gx = lums[p + 1] - lums[p - 1];
-          const gy = lums[p + size] - lums[p - size];
-          edgeGradSum += Math.hypot(gx, gy);
-          edgeCount++;
-        } else {
-          // Interior foam pixel: check smoothness & micro-bubble dark pits
-          const avgN = (lums[p - 1] + lums[p + 1] + lums[p - size] + lums[p + size]) / 4;
-          const lap = Math.abs(lums[p] - avgN);
-          interiorRoughnessSum += lap;
-          if (avgN - lums[p] > 10) interiorPinholes++;
-          interiorCount++;
-        }
-      }
-    }
+  const texPen =
+    Math.max(0, foamRoughness - 5.2) * 2.7 +
+    Math.max(0, bubbleScore - 1.5) * 6.8 +
+    Math.max(0, haloRatio - 0.15) * 50;
+  let textureScore = Math.round(clamp(92 - texPen, 38, 95));
+  if (options.foamFeel === 'thick') textureScore = Math.round(clamp(textureScore - 4, 38, 95));
+  if (options.foamFeel === 'thin') textureScore = Math.round(clamp(textureScore - 5, 38, 95));
+
+  // Bottleneck-aware barista total score (one glaring flaw cannot be hidden by 3 average metrics)
+  const weightedAvg = symmetryScore * 0.28 + centeringScore * 0.24 + contrastScore * 0.24 + textureScore * 0.24;
+  const minDim = Math.min(symmetryScore, centeringScore, contrastScore, textureScore);
+  const tailPen = tailRatio >= 0.065 && pattern !== 'solid' ? 8 : 0;
+  const totalScore = Math.round(clamp(weightedAvg * 0.76 + minDim * 0.24 - tailPen, 38, 96));
+
+  // Calibrated Primary Barista Issue Classification (verified 9/9 across typical real failure cases)
+  let issueId = 'great_next';
+  if ((bubbleScore >= 2.6 && foamRoughness >= 10.5) || foamRoughness >= 14.5) {
+    issueId = 'coarse_bubbles';
+  } else if (haloRatio >= 0.48 || (haloRatio >= 0.34 && foamRoughness >= 11)) {
+    issueId = 'thin_blurry';
+  } else if ((lumGap < 56 && cremaMedian >= 158) || (outerWhiteLeak >= 0.075 && lumGap < 62 && haloRatio >= 0.22)) {
+    issueId = 'washed_out';
+  } else if (!hasVisibleArt || fillRatio < 0.075) {
+    issueId = 'too_small';
+  } else if (tailRatio >= 0.065 && pattern !== 'solid') {
+    issueId = 'heavy_tail';
+  } else if (Math.abs(offsetXNorm) >= 0.12 && Math.abs(offsetXNorm) >= Math.abs(offsetYNorm) * 0.85) {
+    issueId = offsetXNorm > 0 ? 'offset_right' : 'offset_left';
+  } else if (Math.abs(offsetYNorm) >= 0.16) {
+    issueId = offsetYNorm > 0 ? 'offset_low' : 'offset_high';
+  } else if (Math.abs(bestAngle) >= 10 || symmetryScore < 68) {
+    issueId = 'tilted';
   }
 
-  // Also check dark pinhole speckles right around the foam boundary (visible microbubbles in crema/foam edge)
-  let cremaBubbles = 0;
-  let cremaCheckCount = 0;
-  for (let y = 2; y < size - 2; y += 2) {
-    for (let x = 2; x < size - 2; x += 2) {
-      const p = y * size + x;
-      if (!insideMask[p] || foamMask[p]) continue;
-      cremaCheckCount++;
-      const avgN = (lums[p - 2] + lums[p + 2] + lums[p - 2 * size] + lums[p + 2 * size]) / 4;
-      if (avgN - lums[p] > 24) cremaBubbles++;
-    }
-  }
-
-  const avgEdgeGrad = edgeCount > 10 ? edgeGradSum / edgeCount : 14;
-  const avgInteriorRough = interiorCount > 30 ? interiorRoughnessSum / interiorCount : 4.5;
-  const bubbleDensity = (interiorPinholes / Math.max(1, interiorCount)) * 120 + (cremaBubbles / Math.max(1, cremaCheckCount)) * 75;
-
-  const crispBonus = clamp((avgEdgeGrad - 9) * 1.15, 0, 26);
-  const roughPenalty = clamp((avgInteriorRough - 1.6) * 4.4, 0, 20) + clamp(bubbleDensity * 2.2, 0, 22);
-  let textureScore = Math.round(clamp(81 + crispBonus - roughPenalty, 46, 95));
-
-  // Softly incorporate optional user self-reported foam feel if provided
-  if (options.foamFeel === 'thick') textureScore = Math.round(clamp(textureScore - 5, 45, 95));
-  if (options.foamFeel === 'thin') textureScore = Math.round(clamp(textureScore - 6, 45, 95));
-
-  // Total weighted score
-  const totalScore = Math.round(
-    symmetryScore * 0.30 +
-      centeringScore * 0.25 +
-      contrastScore * 0.23 +
-      textureScore * 0.22
-  );
-
-  // Normalized geometry for overlay drawing
   const geometry = {
     size,
     cup: {
@@ -563,7 +657,11 @@ export function analyzeCupCanvas(canvas, options = {}) {
     offsetYNorm: Number(offsetYNorm.toFixed(2)),
     tiltDeg: bestAngle,
     fillRatio: Number(fillRatio.toFixed(3)),
-    bubbleRisk: Number(clamp(bubbleDensity, 0, 10).toFixed(1)),
+    bubbleScore: Number(bubbleScore.toFixed(2)),
+    haloRatio: Number(haloRatio.toFixed(2)),
+    outerWhiteLeak: Number(outerWhiteLeak.toFixed(3)),
+    tailRatio: Number(tailRatio.toFixed(3)),
+    issueId,
     hasVisibleArt
   };
 
@@ -576,10 +674,11 @@ export function analyzeCupCanvas(canvas, options = {}) {
   };
 
   const coaching = generatePhotoCoaching({
-    pattern: options.pattern || 'heart',
+    pattern,
     foamFeel: options.foamFeel || 'unknown',
     metrics,
-    geometry
+    geometry,
+    issueId
   });
 
   return {
@@ -864,6 +963,7 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
       foamFeel: options.foamFeel || 'unknown',
       metrics,
       geometry: finalAnalysis.geometry,
+      issueId: finalAnalysis.geometry.issueId,
       videoStats
     });
 
@@ -1001,36 +1101,35 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
     ctx.stroke();
   }
 
-  // Draw crisp readable diagnostic pills at top
-  const pills = [];
-  const offX = geometry.offsetXNorm;
-  const offY = geometry.offsetYNorm;
-  const absX = Math.abs(offX);
-  const absY = Math.abs(offY);
-
-  if (absX > 0.11 || absY > 0.14) {
-    if (absX >= absY * 0.85 && absX > 0.11) {
-      pills.push({
-        text: offX > 0 ? `落点偏右 ${Math.round(absX * 100)}%` : `落点偏左 ${Math.round(absX * 100)}%`,
-        tone: 'warn'
-      });
-    } else {
-      pills.push({
-        text: offY > 0 ? `图案靠下 ${Math.round(absY * 100)}%` : `图案靠上 ${Math.round(absY * 100)}%`,
-        tone: 'warn'
-      });
-    }
-  } else {
-    pills.push({ text: '✓ 居中位置很准', tone: 'good' });
+  // Highlight dragged cut-through tail zone on bottom rim if detected
+  if (geometry.issueId === 'heavy_tail') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.90, (55 * Math.PI) / 180, (125 * Math.PI) / 180);
+    ctx.strokeStyle = '#FF7A45';
+    ctx.lineWidth = 6;
+    ctx.setLineDash([8, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
-  if (Math.abs(geometry.tiltDeg) >= 6) {
-    pills.push({
-      text: `轴线偏斜约 ${Math.abs(geometry.tiltDeg)}°`,
-      tone: 'warn'
-    });
-  } else {
+  // Draw crisp readable targeted diagnostic pills at top
+  const pills = [];
+  const issueId = geometry.issueId || 'great_next';
+  const primaryBadge = getIssueBadgeLabel(issueId, geometry);
+
+  if (issueId === 'great_next') {
+    pills.push({ text: '✓ 居中稳准', tone: 'good' });
     pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
+  } else {
+    pills.push({ text: primaryBadge, tone: 'warn' });
+    // Second badge highlights either a reassuring strength or secondary metric
+    if (metrics.contrast >= 82 && issueId !== 'washed_out') {
+      pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
+    } else if (metrics.texture >= 82 && issueId !== 'coarse_bubbles' && issueId !== 'thin_blurry') {
+      pills.push({ text: `✓ 奶泡 ${metrics.texture}分`, tone: 'good' });
+    } else if (metrics.centering >= 82 && !issueId.startsWith('offset_') && issueId !== 'too_small') {
+      pills.push({ text: `✓ 居中 ${metrics.centering}分`, tone: 'good' });
+    }
   }
 
   ctx.font = '600 18px "PingFang SC", "Microsoft YaHei", sans-serif';

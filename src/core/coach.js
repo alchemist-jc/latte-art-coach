@@ -1,175 +1,284 @@
 import { getPatternById } from './constants.js';
 
 function getScoreVerdict(score) {
-  if (score >= 88) return { label: '咖啡馆水准', tone: 'great', cheer: '这杯拉花非常漂亮，已经可以端出来请客人喝啦！' };
-  if (score >= 80) return { label: '进步明显', tone: 'good', cheer: '整体很稳很有型，稍微微调一个小动作就能更惊艳！' };
-  if (score >= 70) return { label: '稳步上升', tone: 'steady', cheer: '形状已经出来啦，方向完全对，下一杯照着一个小要点练就会大变样！' };
-  return { label: '打好基础', tone: 'start', cheer: '别着急，拉花前二十杯都是在找手感，今天又积累了一次宝贵经验！' };
+  if (score >= 86) {
+    return {
+      id: 'open_great',
+      label: '咖啡馆水准',
+      tone: 'great',
+      cheer: '哇，这杯拉得真漂亮，已经有咖啡馆里端出来的水准啦！'
+    };
+  }
+  if (score >= 78) {
+    return {
+      id: 'open_good',
+      label: '进步明显',
+      tone: 'good',
+      cheer: '嘿，这杯很稳很有型呀，一眼就能看出手感越来越好了！'
+    };
+  }
+  if (score >= 68) {
+    return {
+      id: 'open_steady',
+      label: '稳步上升',
+      tone: 'steady',
+      cheer: '不错哦，图案已经稳稳出来了，大方向完全对！'
+    };
+  }
+  return {
+    id: 'open_start',
+    label: '找准手感',
+    tone: 'start',
+    cheer: '别着急呀，拉花刚开始都是在找手感，今天这杯又帮你攒了一次好经验！'
+  };
 }
 
-export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry }) {
+function pickBestPraise(metrics, videoGoodPace = false) {
+  if (videoGoodPace) {
+    return {
+      clip: 'praise_pace',
+      text: '视频里的出白时机把握得很准，融合和出图衔接得特别顺。'
+    };
+  }
+  const dims = [
+    { key: 'contrast', val: metrics.contrast, clip: 'praise_contrast', text: '黑白对比特别干净，前面融合打底打得很稳。' },
+    { key: 'centering', val: metrics.centering, clip: 'praise_center', text: '图案位置和大小都很舒服，正好落在杯子中间。' },
+    { key: 'symmetry', val: metrics.symmetry, clip: 'praise_sym', text: '左右对称抓得挺稳，杯子和拉花缸对得很直。' },
+    { key: 'texture', val: metrics.texture, clip: 'praise_texture', text: '奶泡光泽看着很柔和，打发厚度拿捏得不错。' }
+  ];
+  dims.sort((a, b) => b.val - a.val);
+  return dims[0];
+}
+
+const ISSUE_SPECS = {
+  coarse_bubbles: {
+    badge: '奶泡偏厚起大泡',
+    clip: 'fix_coarse_bubbles',
+    focus: '打奶泡听见轻柔“滋滋”声 2~3 秒就够，后面埋深蒸汽棒打漩涡，倒前在桌面轻磕两下消泡！',
+    primaryTip: {
+      title: '表面有明显粗气泡，奶泡偏厚推不开',
+      detail: '这是进气偏多或打完没消泡导致的。蒸汽棒刚开时贴近液面轻轻进气 2~3 秒就行，随后稍微插深一点让牛奶高速打漩涡把大泡卷碎；出锅在桌面“咚咚”轻敲两下，摇匀到发亮像融化冰淇淋再倒。'
+    }
+  },
+  thin_blurry: {
+    badge: '奶泡偏稀边缘散',
+    clip: 'fix_thin_blurry',
+    focus: '开蒸汽时喷嘴贴近液面多进 2 秒空气，打好后多摇匀几圈再倒，花边立刻清晰立住！',
+    primaryTip: {
+      title: '奶泡偏稀发水，图案边缘模糊散开',
+      detail: '蒸汽棒埋得太深几乎没进气时，热奶多、绵密奶泡少，倒进咖啡容易化成一片雾白。下次开蒸汽先让喷嘴贴近液面听 3~4 秒细微进气声，倒奶前多摇晃奶缸防止奶泡和热奶分层。'
+    }
+  },
+  washed_out: {
+    badge: '融合泛白底色灰',
+    clip: 'fix_washed_out',
+    focus: '前半杯把奶缸抬高 4~5 厘米，细流慢慢画圈把白泡“藏”到咖啡底下，别提前冲散！',
+    primaryTip: {
+      title: '底色偏浅泛白，融合阶段白泡浮出太早',
+      detail: '前面融合如果奶缸压得太低或水流太猛，白色奶泡会直接冲散在油脂表面导致发灰脏底。下次前半段保持细流高冲画圈融合到六分满，把表面留成干净的焦糖金色，再压低出白对比立刻惊艳。'
+    }
+  },
+  too_small: {
+    badge: '图案偏小（出白晚）',
+    clip: 'fix_too_small',
+    focus: '融合到六分满就赶紧压低缸嘴贴近液面 1 厘米，稍微加大水流，白花一下子就撑大了！',
+    primaryTip: {
+      title: '出白太晚，花心偏小（占比偏低）',
+      detail: '这杯大部分奶泡在前面融合时沉到了杯底，杯子快满才压低奶缸导致空间不够。下次杯子到六分满就立刻把缸嘴贴到杯口液面上，稍微加大流量推白，图案面积马上翻倍！'
+    }
+  },
+  heavy_tail: {
+    badge: '收尾拖粗尾（没抬高）',
+    clip: 'fix_heavy_tail',
+    focus: '最后收尾前先果断抬高奶缸 4~5 厘米把水流变细，再干脆穿过正中，心尖立刻利落！',
+    primaryTip: {
+      title: '收尾时奶缸没抬高，水流偏粗把底端拖变形',
+      detail: '图案主体其实已经出来了，但最后往前拉时奶缸位置偏低、水流太粗，在底端拖出了一条明显的粗白尾。下次收尾前左手先把杯子放平，右手迅速抬高奶缸收成一条细线，稳稳往前拉断就特别漂亮。'
+    }
+  },
+  offset_right: {
+    badge: '落点偏右',
+    clip: 'fix_offset_right',
+    focus: '倒奶前先把杯把摆正，拉花缸嘴往左挪半指瞄准杯子正中心，图案一下就正了！',
+    primaryTip: {
+      title: '图案整体偏右，出白落点没对准杯心',
+      detail: '新手很容易顺着右手习惯把落奶点放偏右。下次端杯时先对齐杯口中心点，眼睛盯住正中位置下奶，别盯着奶缸嘴看，左右马上就稳稳居中。'
+    }
+  },
+  offset_left: {
+    badge: '落点偏左',
+    clip: 'fix_offset_left',
+    focus: '倒奶前把杯把摆正，拉花缸嘴往右挪半指瞄准杯子正中心，图案立马居中！',
+    primaryTip: {
+      title: '图案整体偏左，落奶位置稍微靠左了',
+      detail: '下次端好杯子后，先让右手奶缸嘴对准杯口正中再压低出白，倾斜杯子时两只手保持在同一条直线上，花型立刻居中舒展。'
+    }
+  },
+  offset_high: {
+    badge: '图案偏靠上',
+    clip: 'fix_offset_high',
+    focus: '开始出白时缸嘴往杯子中心退一点落奶，顺着左手扶正杯子把花送回正中间！',
+    primaryTip: {
+      title: '图案偏靠杯口上方，下半部留白较多',
+      detail: '出白时缸嘴伸得太靠前（靠近远处杯沿），图案就会挤在上面。下次在液面正中心附近落白，随着杯子慢慢放平，花型会自动停在最舒服的正中央。'
+    }
+  },
+  offset_low: {
+    badge: '图案偏靠下',
+    clip: 'fix_offset_low',
+    focus: '出白落点稍微往杯心偏上放一点，配合左手稳稳扶正杯身，构图就会非常舒展！',
+    primaryTip: {
+      title: '图案位置稍微靠下，上方空间富余',
+      detail: '落奶位置偏靠近自己这一侧，导致花型偏下。下次倾斜杯子到 45° 时让缸嘴更接近液面中心偏上一点，推出图案就更饱满大方。'
+    }
+  },
+  tilted: {
+    badge: '轴线略歪斜',
+    clip: 'fix_tilted',
+    focus: '左手倾斜杯子的方向和右手拉花缸嘴对齐成一条直线，收尾时手腕笔直往前走别拐弯！',
+    primaryTip: {
+      title: '图案左右略微偏斜，中轴不够直',
+      detail: '通常是左手端杯的角度和右手奶缸不在同一条中轴线上，或者收尾一瞬间手腕往旁边带了一下。下一次先对齐再倒，收尾时目光盯着杯口正前方笔直拉过。'
+    }
+  },
+  great_next: {
+    badge: '居中稳准',
+    clip: 'fix_great_next',
+    focus: '这杯基础已经非常稳啦！下一杯保持这个好手感，重点把收尾细流拉得更干脆，或挑战下一关新图案！',
+    primaryTip: {
+      title: '四项基本功都很扎实，可以往精致细节进阶',
+      detail: '杯口构图、黑白对比和奶泡细腻度都在线。想更上一层楼，可以试试控制牛奶温度在 55~60°C，让收尾最后一笔拉出更纤细锋利的花尖。'
+    }
+  }
+};
+
+export function getIssueBadgeLabel(issueId, geometry) {
+  if (issueId === 'offset_right') return `落点偏右 ${Math.round(Math.abs(geometry.offsetXNorm) * 100)}%`;
+  if (issueId === 'offset_left') return `落点偏左 ${Math.round(Math.abs(geometry.offsetXNorm) * 100)}%`;
+  if (issueId === 'offset_high') return `图案偏上 ${Math.round(Math.abs(geometry.offsetYNorm) * 100)}%`;
+  if (issueId === 'offset_low') return `图案偏下 ${Math.round(Math.abs(geometry.offsetYNorm) * 100)}%`;
+  if (issueId === 'tilted') return `轴线偏斜约 ${Math.abs(geometry.tiltDeg)}°`;
+  return ISSUE_SPECS[issueId]?.badge || '居中稳准';
+}
+
+export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry, issueId }) {
   const pat = getPatternById(pattern);
   const verdict = getScoreVerdict(metrics.total);
+  const praise = pickBestPraise(metrics, false);
+  const spec = ISSUE_SPECS[issueId] || ISSUE_SPECS.great_next;
 
-  const strengths = [];
-  const tips = [];
-
-  // Praise real strong dimensions first (encouraging dad!)
-  if (metrics.contrast >= 80) {
-    strengths.push('油脂和白奶泡黑白分明，前期融合打底很干净。');
-  }
-  if (metrics.centering >= 80) {
-    strengths.push('图案居中且大小合适，杯面比例看着非常舒服。');
-  }
-  if (metrics.symmetry >= 80) {
-    strengths.push('左右对称度很稳，拉花缸和杯子对得非常直。');
-  }
-  if (metrics.texture >= 80) {
-    strengths.push('奶泡表面光泽细腻，打发厚度拿捏得不错。');
-  }
-  if (strengths.length === 0) {
-    strengths.push('敢于上手练习并且完整收尾，油脂基底已经保留下来了。');
+  const strengths = [praise.text];
+  if (metrics.contrast >= 82 && praise.clip !== 'praise_contrast') {
+    strengths.push('焦糖色油脂保留得挺饱满，画面层次清楚。');
+  } else if (metrics.texture >= 84 && praise.clip !== 'praise_texture') {
+    strengths.push('表面几乎看不到大泡，奶泡打得挺细腻。');
   }
 
-  // Identify #1 concrete issue based on real measured geometry & weakest metric
-  let nextCupFocus = '';
-
-  const absX = Math.abs(geometry.offsetXNorm);
-  const absY = Math.abs(geometry.offsetYNorm);
-
-  if (!geometry.hasVisibleArt || geometry.fillRatio < 0.09) {
-    nextCupFocus = '融合到六分满就马上压低缸嘴，贴住咖啡液面再大流量倒白！';
-    tips.push({
-      title: '出白太晚，图案偏小',
-      detail: '白色奶泡沉在了杯底没浮上来。下次融合到半杯多一点，就把拉花缸嘴贴近液面（离表面不到1厘米），水流稍微加大，白点一下子就浮出来了。'
-    });
-  } else if (absX >= 0.13) {
-    const dir = geometry.offsetXNorm > 0 ? '偏右' : '偏左';
-    const fixDir = geometry.offsetXNorm > 0 ? '往左移半指' : '往右移半指';
-    nextCupFocus = `下一杯落点${fixDir}，让拉花缸嘴正好对准杯口正中心！`;
-    tips.push({
-      title: `落点略微${dir}（偏移约 ${Math.round(absX * 100)}%）`,
-      detail: `这杯图案整体${dir}了。倒奶前先把杯把转到正对着自己右手边，缸嘴瞄准咖啡正中间，眼睛盯着中心点落奶，图案一下子就正了。`
-    });
-  } else if (Math.abs(geometry.tiltDeg) >= 6) {
-    const tiltDir = geometry.tiltDeg > 0 ? '向右歪' : '向左歪';
-    nextCupFocus = '倾斜杯子时两只手保持在一条直线上，收尾别拐弯！';
-    tips.push({
-      title: `图案轴线略微${tiltDir}（约 ${Math.abs(geometry.tiltDeg)}°）`,
-      detail: '通常是左手倾斜杯子的方向和右手拉花缸嘴没有完全对齐。下一次先对准再倒，最后抬高拉尾时手腕笔直往前走。'
-    });
-  } else if (metrics.texture <= metrics.symmetry && metrics.texture < 80) {
-    nextCupFocus = '打奶泡最后十秒只让牛奶打漩涡，别再进气，出锅震两下消气泡！';
-    tips.push({
-      title: '奶泡细腻度还有提升空间',
-      detail: '图案边缘有少许粗糙感或微小气泡。打奶泡进气发出轻柔“滋滋”声三四秒就够了，后面把蒸汽棒插深一点让奶液充分旋转，拉花前桌面轻磕两下、摇匀再倒。'
-    });
-  } else if (metrics.contrast < 78) {
-    nextCupFocus = '前六分满融合时把奶缸抬高 4 厘米画圈，别让白沫提前浮上来！';
-    tips.push({
-      title: '底色偏浅，黑白对比可以更清晰',
-      detail: '融合阶段如果奶缸太低，白奶泡会混在咖啡表面让背景变灰。前一半保持细流高冲，把白泡“藏”到咖啡下面，后面压低出图对比就特别漂亮。'
-    });
-  } else if (absY >= 0.14) {
-    const vDir = geometry.offsetYNorm > 0 ? '偏下' : '偏上';
-    nextCupFocus = geometry.offsetYNorm > 0 ? '出图落点稍微往杯子中心偏上方放一点，收尾更有空间！' : '出图时往前轻推一点，让图案正好落在杯子正中！';
-    tips.push({
-      title: `构图位置稍微${vDir}`,
-      detail: `白花在杯中的纵向位置${vDir}了一点。配合左手扶正杯子的节奏，边推边把图案送到杯心。`
-    });
-  } else {
-    nextCupFocus =
-      pat.id === 'heart'
-        ? '基础爱心已经很稳了！下一杯可以试着在出白时轻轻推一下，挑战三层郁金香！'
-        : pat.id === 'solid'
-        ? '实心圆已经很饱满啦！下一杯结束前抬高拉花缸往前拉一条细线，就能变出大爱心！'
-        : '整体控制非常稳！下一杯重点练收尾那一瞬间的果断细流，让花尖更锋利漂亮！';
-  }
-
-  // Secondary tips based on optional foam feel or pattern specifics
-  if (foamFeel === 'thick') {
-    tips.push({
-      title: '奶泡偏厚像酸奶怎么调',
-      detail: '进气时间减少 1~2 秒，牛奶温度别超过 60°C（手摸缸壁感觉刚有点烫手就立刻关蒸汽）。'
-    });
-  } else if (foamFeel === 'thin') {
-    tips.push({
-      title: '奶泡偏稀挂不住怎么调',
-      detail: '蒸汽棒刚开时贴近液面多听 2 秒轻柔进气声，倒完前充分摇晃奶缸让奶泡和热奶融合均匀。'
-    });
-  }
-
-  if (tips.length < 2) {
-    if (pat.id === 'tulip') {
-      tips.push({
-        title: '郁金香叠层小窍门',
-        detail: '每推完一层稍微停顿半秒再退半厘米落下一层，层与层之间就能露出好看的咖啡金边。'
-      });
-    } else if (pat.id === 'rosetta') {
-      tips.push({
-        title: '树叶摆动小窍门',
-        detail: '手腕放松像轻轻摇扇子，不要整条胳膊用力抖，后退速度越慢叶片越密。'
-      });
-    } else {
-      tips.push({
-        title: '收尾提亮小动作',
-        detail: '杯子快满时左手先稳稳放平，右手抬高奶缸让水流变细，顺着中心线利落穿过，心尖立刻干脆漂亮。'
-      });
+  let nextCupFocus = spec.focus;
+  if (issueId === 'great_next') {
+    if (pat.id === 'solid') {
+      nextCupFocus = '实心圆已经非常饱满啦！下一杯结束前抬高拉花缸往前拉一条细线，马上就能变出大爱心！';
+    } else if (pat.id === 'heart') {
+      nextCupFocus = '大爱心已经拉得很稳啦！下一杯可以在出白时轻轻往前推一下再叠一层，挑战三层郁金香！';
     }
   }
 
-  const speechScript = `这杯${pat.name}综合得分 ${metrics.total} 分，${verdict.label}！${strengths[0]} 下一杯咱们只练这一件事：${nextCupFocus}`;
+  const tips = [spec.primaryTip];
+
+  // Add a targeted secondary tip if a real secondary nuance exists (e.g. slight rim bubbles or user foamFeel)
+  if (foamFeel === 'thick' && issueId !== 'coarse_bubbles') {
+    tips.push({
+      title: '结合你的手感：奶泡偏厚怎么调',
+      detail: '蒸汽进气时间减少 1~2 秒，牛奶温度别超过 60°C（手摸奶缸刚开始有点烫手就立刻关蒸汽）。'
+    });
+  } else if (foamFeel === 'thin' && issueId !== 'thin_blurry') {
+    tips.push({
+      title: '结合你的手感：奶泡偏稀怎么调',
+      detail: '刚开蒸汽时喷嘴贴近液面多听 2 秒轻柔进气声，倒奶前画圈摇匀再出图。'
+    });
+  } else if (geometry.bubbleScore >= 1.7 && issueId !== 'coarse_bubbles') {
+    tips.push({
+      title: '顺带消一下表面小气泡',
+      detail: '油脂边缘还能看到少量小气泡，拉花前记得把奶缸在桌面轻轻磕两下、摇匀，成品光泽会更像丝绸。'
+    });
+  } else if (Math.abs(geometry.tiltDeg) >= 8 && issueId !== 'tilted') {
+    tips.push({
+      title: `顺便注意中轴略斜（约 ${Math.abs(geometry.tiltDeg)}°）`,
+      detail: '倒奶前先让杯把对准自己右手边，左手端杯方向和右手缸嘴对齐，花型会更端正对称。'
+    });
+  } else if (pat.id === 'tulip' && issueId !== 'great_next') {
+    tips.push({
+      title: '郁金香叠层小窍门',
+      detail: '推完第一层轻停半秒，稍微往回退半厘米再压入第二、三层，层与层之间的咖啡金边就出来了。'
+    });
+  } else if (pat.id === 'rosetta' && issueId !== 'great_next') {
+    tips.push({
+      title: '树叶摆动小窍门',
+      detail: '靠手腕放松左右轻晃，不要整条胳膊使劲，后退越稳叶片纹路越清晰。'
+    });
+  }
+
+  const audioClips = [verdict.id, praise.clip, spec.clip];
+  const speechScript = `${verdict.cheer} ${praise.text} 下一杯咱们只改这一件事：${nextCupFocus}`;
 
   return {
+    issueId,
     verdict,
     strengths: strengths.slice(0, 2),
     nextCupFocus,
     tips: tips.slice(0, 3),
+    audioClips,
     speechScript
   };
 }
 
-export function generateVideoCoaching({ pattern, foamFeel, metrics, geometry, videoStats }) {
-  const base = generatePhotoCoaching({ pattern, foamFeel, metrics, geometry });
+export function generateVideoCoaching({ pattern, foamFeel, metrics, geometry, issueId, videoStats }) {
+  const base = generatePhotoCoaching({ pattern, foamFeel, metrics, geometry, issueId });
   const tips = [...base.tips];
   let nextCupFocus = base.nextCupFocus;
+  let fixClip = base.audioClips[2];
+  let praiseClip = base.audioClips[1];
 
   if (videoStats.firstWhitePct < 18) {
-    nextCupFocus = '前 3 秒把奶缸抬高 4 厘米画圈融合，别急着贴近液面出白！';
+    nextCupFocus = '前 3 秒把奶缸抬高 4~5 厘米画圈融合，别急着压低出白！';
+    fixClip = 'fix_vid_early';
     tips.unshift({
-      title: `视频动作诊断：第 ${videoStats.firstWhiteTime} 秒就出白（略早）`,
-      detail: '融合阶段时间偏短，油脂还没充分混匀就开始出白，容易让底色偏灰。下次先数三秒高流融合，再压低缸嘴出图。'
+      title: `动作节奏：第 ${videoStats.firstWhiteTime} 秒就出白（略早）`,
+      detail: '融合阶段时间偏短，油脂还没混匀就开始出白容易让底色泛灰。下次先默数三秒高流画圈融合，再压低缸嘴出图。'
     });
   } else if (videoStats.firstWhitePct > 62) {
-    nextCupFocus = '融合到六分满就果断压低缸嘴出白，留足时间把图案撑大！';
+    nextCupFocus = '融合到六分满就果断压低缸嘴出白，留足空间把图案撑饱满！';
+    fixClip = 'fix_vid_late';
     tips.unshift({
-      title: `视频动作诊断：第 ${videoStats.firstWhiteTime} 秒才出白（偏晚）`,
-      detail: '前面融合时间占了一大半，杯子快满才开始出图导致空间不够。提前两秒压低缸嘴，图案会饱满一倍！'
+      title: `动作节奏：第 ${videoStats.firstWhiteTime} 秒才出白（偏晚）`,
+      detail: '前面融合时间太久，杯子快满才开始出图导致空间不够。提前两秒压低缸嘴，图案马上大一圈！'
     });
   } else {
-    base.strengths.unshift(`出白时机很准（第 ${videoStats.firstWhiteTime} 秒开始出图，节奏把握得像老师傅）。`);
+    praiseClip = 'praise_pace';
+    base.strengths.unshift(`视频里第 ${videoStats.firstWhiteTime} 秒开始出白，融合和出图节奏衔接很顺。`);
   }
 
   if (metrics.stability < 74) {
+    if (fixClip === 'fix_great_next') {
+      fixClip = 'fix_vid_shake';
+      nextCupFocus = '倒奶时右手手肘自然贴近身体当支撑点，手腕一下子就稳住了！';
+    }
     tips.splice(1, 0, {
-      title: `手腕稳定度 ${metrics.stability} 分（有轻微抖动）`,
-      detail: '注入时右手手肘自然贴近身体两侧当支撑点，不要悬空端着，手立刻就不晃了。'
-    });
-  } else if (videoStats.duration < 6) {
-    tips.splice(1, 0, {
-      title: `拉花节奏偏快（全程仅 ${videoStats.duration} 秒）`,
-      detail: '水流稍微放慢一点，全程控制在 10~14 秒左右，牛奶有足够时间温柔推开。'
+      title: `手腕稳定度 ${metrics.stability} 分（有轻微晃动）`,
+      detail: '悬空端奶缸容易抖，下次把右手手肘轻轻贴住身体两侧借力，水流立刻变得又直又稳。'
     });
   }
 
-  const pat = getPatternById(pattern);
-  const speechScript = `刚才这段 ${videoStats.duration} 秒的${pat.name}视频分析好了！综合得分 ${metrics.total} 分，动作稳定度 ${metrics.stability} 分。${base.strengths[0]} 下一杯重点只改这一件事：${nextCupFocus}`;
+  const audioClips = [base.verdict.id, praiseClip, fixClip];
+  const speechScript = `${base.verdict.cheer} ${base.strengths[0]} 下一杯咱们重点改这一件事：${nextCupFocus}`;
 
   return {
+    issueId,
     verdict: base.verdict,
     strengths: base.strengths.slice(0, 2),
     nextCupFocus,
     tips: tips.slice(0, 3),
+    audioClips,
     speechScript
   };
 }
