@@ -118,6 +118,18 @@ export function isServerConnected() {
 }
 
 export async function checkServerHealth() {
+  const host = typeof location !== 'undefined' ? location.hostname : '';
+  const isLocalOrLan =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    (typeof location !== 'undefined' && location.search.includes('backend=1'));
+
+  if (!isLocalOrLan) {
+    serverOnline = false;
+    return false;
+  }
+
   try {
     const res = await fetchJson('./api/health', {}, 1500);
     serverOnline = Boolean(res?.ok);
