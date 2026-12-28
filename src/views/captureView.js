@@ -33,7 +33,15 @@ export function renderCaptureView(container, ctx) {
   let activeReport = null;
   let activeVideoUrl = null;
   let activeSaved = false;
+  let activeSheet = null;
   const voiceRecorder = new VoiceMemoRecorder();
+
+  const closeActionSheet = () => {
+    if (activeSheet) {
+      activeSheet.remove();
+      activeSheet = null;
+    }
+  };
 
   const cleanupActiveVideoUrl = () => {
     if (activeVideoUrl && activeVideoUrl.startsWith('blob:')) {
@@ -44,8 +52,117 @@ export function renderCaptureView(container, ctx) {
     activeVideoUrl = null;
   };
 
+  /**
+   * Opens a clean, Dad-friendly Bottom Action Sheet letting the user explicitly pick
+   * direct rear camera OR phone gallery (fixes Android Photo Picker skipping camera).
+   */
+  const openCaptureSheet = (kind) => {
+    closeActionSheet();
+    const isPhoto = kind === 'photo';
+    const sheet = document.createElement('div');
+    sheet.className = 'sheet-backdrop';
+    sheet.id = 'capture-action-sheet';
+
+    sheet.innerHTML = `
+      <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="${isPhoto ? '选择拍照或选图' : '选择录像或选视频'}">
+        <div class="sheet-handle"></div>
+        <div class="row-between" style="margin-bottom:2px;">
+          <strong style="font-size:var(--text-xl);font-family:var(--font-serif);">
+            ${isPhoto ? '拍照片还是从相册选？' : '直接录像还是选视频？'}
+          </strong>
+          <button type="button" class="btn btn-secondary btn-sm" id="sheet-close-btn">关闭</button>
+        </div>
+
+        <!-- Option 1: Direct Rear Camera (native label + capture="environment") -->
+        <label class="sheet-choice sheet-choice-primary" id="sheet-opt-camera">
+          <input
+            type="file"
+            id="input-sheet-camera"
+            accept="${isPhoto ? 'image/*' : 'video/*'}"
+            capture="environment"
+            class="file-overlay-input"
+          />
+          <div class="sheet-choice-icon">${isPhoto ? '📷' : '🎬'}</div>
+          <div>
+            <div class="sheet-choice-title">${isPhoto ? '打开相机直接拍照' : '打开相机直接录像'}</div>
+            <div class="sheet-choice-sub">${isPhoto ? '直接唤起手机后置镜头，正上方俯拍最准' : '直接录下 8~20 秒拉花全过程'}</div>
+          </div>
+        </label>
+
+        <!-- Option 2: Phone Gallery / File Picker (native label WITHOUT capture) -->
+        <label class="sheet-choice" id="sheet-opt-album">
+          <input
+            type="file"
+            id="input-sheet-album"
+            accept="${isPhoto ? 'image/*' : 'video/*'}"
+            class="file-overlay-input"
+          />
+          <div class="sheet-choice-icon">${isPhoto ? '🖼️' : '🎞️'}</div>
+          <div>
+            <div class="sheet-choice-title">${isPhoto ? '从手机相册选照片' : '从手机相册选视频'}</div>
+            <div class="sheet-choice-sub">${isPhoto ? '挑选刚刚拍好的拉花成品照片' : '挑选已拍好的拉花动作视频'}</div>
+          </div>
+        </label>
+
+        ${
+          isPhoto && env.hasGetUserMedia && !env.isIframe
+            ? `
+          <button type="button" class="sheet-choice" id="sheet-opt-guide-cam" style="min-height:56px;">
+            <div class="sheet-choice-icon">◎</div>
+            <div>
+              <div class="sheet-choice-title" style="font-size:var(--text-base);">使用带圆圈框线的网页相机</div>
+              <div class="sheet-choice-sub">屏幕上显示杯口虚线圆，方便对正居中</div>
+            </div>
+          </button>`
+            : ''
+        }
+
+        <button type="button" class="btn btn-secondary btn-block" id="sheet-cancel-btn" style="margin-top:4px;">
+          取消
+        </button>
+      </div>
+    `;
+
+    document.body.appendChild(sheet);
+    activeSheet = sheet;
+
+    sheet.addEventListener('click', (e) => {
+      if (e.target === sheet) closeActionSheet();
+    });
+    sheet.querySelector('#sheet-close-btn')?.addEventListener('click', closeActionSheet);
+    sheet.querySelector('#sheet-cancel-btn')?.addEventListener('click', closeActionSheet);
+
+    const wireSheetInput = (selector) => {
+      const inp = sheet.querySelector(selector);
+      if (!inp) return;
+      inp.addEventListener('click', () => {
+        inp.value = '';
+      });
+      inp.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        closeActionSheet();
+        handleSelectedFile(file, kind);
+      });
+    };
+
+    wireSheetInput('#input-sheet-camera');
+    wireSheetInput('#input-sheet-album');
+
+    sheet.querySelector('#sheet-opt-guide-cam')?.addEventListener('click', () => {
+      closeActionSheet();
+      openLiveCameraModal({
+        mode: 'photo',
+        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile),
+        onFallbackDemo: () =>
+          runPhotoAnalysis(SAMPLE_PHOTOS[1].url, SAMPLE_PHOTOS[1].pattern, SAMPLE_PHOTOS[1].foamFeel)
+      });
+    });
+  };
+
   const renderHome = () => {
     cleanupActiveVideoUrl();
+    closeActionSheet();
     container.innerHTML = `
       <div class="stack-lg" id="capture-home">
         <!-- Warm Daily Greeting & Gentle Nudge -->
@@ -83,57 +200,29 @@ export function renderCaptureView(container, ctx) {
             : ''
         }
 
-        <!-- Two Big Native-Label Hero Capture Tiles (100% genuine user gesture across Android/iOS/WeChat/Desktop) -->
+        <!-- Clean Two-Tile Capture Hero (Clicking opens clear Camera vs Album sheet — no extra cluttered small buttons!) -->
         <section class="stack-sm capture-dropzone" id="capture-dropzone">
           <div class="capture-grid">
-            <label class="action-tile action-tile-primary file-tile-label" id="btn-pick-photo" for="input-photo-file">
-              <input
-                type="file"
-                id="input-photo-file"
-                accept="image/*"
-                class="file-overlay-input"
-                aria-label="拍拉花成品或从相册选照片"
-              />
+            <button type="button" class="action-tile action-tile-primary" id="btn-pick-photo">
               <div class="action-tile-icon">${ICONS.camera}</div>
               <div>
                 <div class="action-tile-title">拍照片 / 选图</div>
-                <div class="action-tile-desc">拍照或相册选图 · 自动划线评分</div>
+                <div class="action-tile-desc">点此选直接拍照或从相册选图</div>
               </div>
-            </label>
+            </button>
 
-            <label class="action-tile action-tile-secondary file-tile-label" id="btn-pick-video" for="input-video-file">
-              <input
-                type="file"
-                id="input-video-file"
-                accept="video/*"
-                class="file-overlay-input"
-                aria-label="拍拉花视频或从相册选视频"
-              />
+            <button type="button" class="action-tile action-tile-secondary" id="btn-pick-video">
               <div class="action-tile-icon">${ICONS.video}</div>
               <div>
                 <div class="action-tile-title">拍视频 / 选视频</div>
-                <div class="action-tile-desc">拆解融合出白 · 看手腕稳不稳</div>
+                <div class="action-tile-desc">点此选直接录像或从相册选视频</div>
               </div>
-            </label>
+            </button>
           </div>
 
-          <!-- Direct Rear Camera Shortcuts (Android/iOS 1-tap camera) + WebRTC Viewfinder + Voice Coach -->
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <label class="btn btn-outline btn-sm file-btn-label" id="btn-direct-cam-photo" style="flex:1;min-width:130px;">
-              <input type="file" id="input-direct-photo" accept="image/*" capture="environment" class="file-overlay-input" />
-              <span>📷 直开后置拍照</span>
-            </label>
-            <label class="btn btn-outline btn-sm file-btn-label" id="btn-direct-cam-video" style="flex:1;min-width:130px;">
-              <input type="file" id="input-direct-video" accept="video/*" capture="environment" class="file-overlay-input" />
-              <span>🎬 直开后置录像</span>
-            </label>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-live-cam-photo" style="flex:1;min-width:125px;">
-              ◎ 框线相机
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-jump-voice-coach" style="flex:1;min-width:130px;">
-              🎧 语音陪练
-            </button>
-          </div>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-jump-voice-coach" style="min-height:46px;font-size:var(--text-sm);">
+            🎧 拉花时双手没空看屏幕？点这里开启免提语音陪练
+          </button>
         </section>
 
         <!-- Zero-Typing Tap Controls + Voice Note -->
@@ -226,7 +315,7 @@ export function renderCaptureView(container, ctx) {
       <div class="card loading-bar-wrap" id="analyzing-panel">
         <div style="font-size:38px;margin-bottom:8px;">☕</div>
         <h2 class="section-heading" id="analyzing-title">${escapeHtml(title)}</h2>
-        <p class="section-sub" id="analyzing-sub">正在检测杯口圆心、图案对称度、黑白对比和奶泡细腻度…</p>
+        <p class="section-sub" id="analyzing-sub">正在精准定位杯口圆心、图案对称度、黑白对比和奶泡细腻度…</p>
         <div class="progress-track">
           <div class="progress-fill" id="analyzing-fill" style="width:${pct}%"></div>
         </div>
@@ -265,7 +354,7 @@ export function renderCaptureView(container, ctx) {
       onUpdateVoiceMemo: async (rec) => {
         if (activeSaved) {
           await onSaveSession(rec);
-          showToast('语音心得已更新保存');
+          showToast('已更新保存');
         }
       },
       onBack: () => {
@@ -380,7 +469,10 @@ export function renderCaptureView(container, ctx) {
 
   const handleSelectedFile = (file, kind) => {
     if (!file) return;
-    const isVideo = kind === 'video' || (file.type && file.type.startsWith('video/')) || /\.(mp4|mov|webm|m4v|3gp)$/i.test(file.name || '');
+    const isVideo =
+      kind === 'video' ||
+      (file.type && file.type.startsWith('video/')) ||
+      /\.(mp4|mov|webm|m4v|3gp)$/i.test(file.name || '');
     if (isVideo) {
       runVideoAnalysis(file);
     } else {
@@ -389,22 +481,8 @@ export function renderCaptureView(container, ctx) {
   };
 
   const bindHomeEvents = () => {
-    const wireFileInput = (selector, kind) => {
-      const input = container.querySelector(selector);
-      if (!input) return;
-      input.addEventListener('click', () => {
-        input.value = '';
-      });
-      input.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
-        if (file) handleSelectedFile(file, kind);
-      });
-    };
-
-    wireFileInput('#input-photo-file', 'photo');
-    wireFileInput('#input-direct-photo', 'photo');
-    wireFileInput('#input-video-file', 'video');
-    wireFileInput('#input-direct-video', 'video');
+    container.querySelector('#btn-pick-photo')?.addEventListener('click', () => openCaptureSheet('photo'));
+    container.querySelector('#btn-pick-video')?.addEventListener('click', () => openCaptureSheet('video'));
 
     // Desktop drag & drop support on capture area
     const dropzone = container.querySelector('#capture-dropzone');
@@ -426,14 +504,6 @@ export function renderCaptureView(container, ctx) {
         if (file) handleSelectedFile(file, 'auto');
       });
     }
-
-    container.querySelector('#btn-live-cam-photo')?.addEventListener('click', () => {
-      openLiveCameraModal({
-        mode: 'photo',
-        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile),
-        onFallbackDemo: () => runPhotoAnalysis(SAMPLE_PHOTOS[1].url, SAMPLE_PHOTOS[1].pattern, SAMPLE_PHOTOS[1].foamFeel)
-      });
-    });
 
     container.querySelector('#btn-jump-voice-coach')?.addEventListener('click', () => {
       onNavigate('coach', { pattern: selectedPattern });
@@ -518,5 +588,6 @@ export function renderCaptureView(container, ctx) {
   return () => {
     voiceCoach.stop();
     cleanupActiveVideoUrl();
+    closeActionSheet();
   };
 }

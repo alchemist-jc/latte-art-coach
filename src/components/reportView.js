@@ -1,4 +1,4 @@
-import { loadImageElement, renderAnnotatedOverlay } from '../core/analyzer.js';
+import { loadImageElement, reanalyzeWithCustomCup, renderAnnotatedOverlay } from '../core/analyzer.js';
 import { getPatternById } from '../core/constants.js';
 import { voiceCoach, VoiceMemoRecorder } from '../core/voice.js';
 import { ICONS, escapeHtml, formatDateTime } from './icons.js';
@@ -80,6 +80,8 @@ export function mountReportView(container, options) {
   const deltaVsAvg = avgBaseline ? metrics.total - avgBaseline : null;
 
   let showOverlay = true;
+  let calibrateMode = false;
+  let draftCup = geometry?.cup ? { ...geometry.cup } : { cx: 0.5, cy: 0.5, r: 0.36 };
   let stageMode = videoPlaybackUrl ? 'video' : 'cup';
   let isSpeaking = false;
   let activeKeyframeIdx = -1;
@@ -138,9 +140,27 @@ export function mountReportView(container, options) {
                 </div>`
                   : `<span style="font-size:var(--text-xs);color:var(--ink-muted);font-weight:600;">${pat.icon} 目标：${escapeHtml(pat.name)}</span>`
               }
-              <div class="segmented" id="overlay-toggle-wrap" style="${stageMode === 'cup' ? '' : 'display:none;'}">
-                <button type="button" id="seg-overlay-on" class="${showOverlay ? 'active' : ''}">教练划线</button>
-                <button type="button" id="seg-overlay-off" class="${!showOverlay ? 'active' : ''}">看原图</button>
+              <div id="overlay-toggle-wrap" style="display:${stageMode === 'cup' ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;">
+                <div class="segmented">
+                  <button type="button" id="seg-overlay-on" class="${showOverlay ? 'active' : ''}">教练划线</button>
+                  <button type="button" id="seg-overlay-off" class="${!showOverlay ? 'active' : ''}">看原图</button>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-toggle-calibrate" style="min-height:36px;padding:0 12px;font-size:var(--text-xs);">
+                  ◎ 微调杯口
+                </button>
+              </div>
+            </div>
+
+            <!-- Optional 1-finger Cup Alignment Bar -->
+            <div id="calibrate-controls" style="display:none;margin-top:12px;padding:12px;border-radius:var(--radius-sm);background:var(--bg-warm-tint);border:1px solid var(--border-subtle);" class="stack-sm">
+              <div class="row-between" style="font-size:var(--text-xs);color:var(--ink-secondary);">
+                <span>手指在照片上拖动移动圆心，滑块调圆圈大小：</span>
+                <strong id="cal-radius-val">${Math.round(draftCup.r * 100)}%</strong>
+              </div>
+              <input type="range" id="cal-radius-slider" min="20" max="48" step="1" value="${Math.round(draftCup.r * 100)}" style="width:100%;accent-color:var(--accent);" />
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-apply-calibrate" style="flex:1;">按新杯口重算评分</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-calibrate">取消</button>
               </div>
             </div>
           </div>
@@ -324,7 +344,8 @@ export function mountReportView(container, options) {
   let loadedImg = null;
   const drawCup = () => {
     if (!loadedImg || !cupCanvas) return;
-    renderAnnotatedOverlay(cupCanvas, loadedImg, geometry, metrics, showOverlay);
+    const drawGeom = calibrateMode ? { ...geometry, cup: draftCup } : geometry;
+    renderAnnotatedOverlay(cupCanvas, loadedImg, drawGeom, metrics, showOverlay || calibrateMode, calibrateMode);
   };
 
   loadImageElement(record.imageDataUrl)
@@ -337,14 +358,23 @@ export function mountReportView(container, options) {
   // Toggle video vs annotated cup
   const videoEl = container.querySelector('#report-video-player');
   const overlayWrap = container.querySelector('#overlay-toggle-wrap');
+  const calibrateBox = container.querySelector('#calibrate-controls');
   const btnModeVideo = container.querySelector('#seg-mode-video');
   const btnModeCup = container.querySelector('#seg-mode-cup');
+
+  if (overlayWrap && stageMode !== 'cup') {
+    overlayWrap.style.display = 'none';
+  }
 
   const setStageMode = (mode) => {
     stageMode = mode;
     if (videoEl) videoEl.style.display = mode === 'video' ? '' : 'none';
     if (cupCanvas) cupCanvas.style.display = mode === 'cup' ? '' : 'none';
-    if (overlayWrap) overlayWrap.style.display = mode === 'cup' ? '' : 'none';
+    if (overlayWrap) overlayWrap.style.display = mode === 'cup' ? 'flex' : 'none';
+    if (mode !== 'cup' && calibrateMode) {
+      calibrateMode = false;
+      if (calibrateBox) calibrateBox.style.display = 'none';
+    }
     btnModeVideo?.classList.toggle('active', mode === 'video');
     btnModeCup?.classList.toggle('active', mode === 'cup');
     if (mode === 'cup') drawCup();
@@ -367,6 +397,84 @@ export function mountReportView(container, options) {
     btnOverlayOff.classList.add('active');
     btnOverlayOn.classList.remove('active');
     drawCup();
+  });
+
+  // Manual 1-finger Cup Circle Calibrator
+  const btnCalibrate = container.querySelector('#btn-toggle-calibrate');
+  const calSlider = container.querySelector('#cal-radius-slider');
+  const calRadiusVal = container.querySelector('#cal-radius-val');
+
+  const setCalibrateMode = (enabled) => {
+    calibrateMode = enabled;
+    if (calibrateBox) calibrateBox.style.display = enabled ? 'flex' : 'none';
+    if (cupCanvas) cupCanvas.style.touchAction = enabled ? 'none' : 'auto';
+    if (enabled) {
+      draftCup = geometry?.cup ? { ...geometry.cup } : { cx: 0.5, cy: 0.5, r: 0.38 };
+      if (calSlider) calSlider.value = String(Math.round(draftCup.r * 100));
+      if (calRadiusVal) calRadiusVal.textContent = `${Math.round(draftCup.r * 100)}%`;
+    }
+    drawCup();
+  };
+
+  btnCalibrate?.addEventListener('click', () => setCalibrateMode(!calibrateMode));
+  container.querySelector('#btn-cancel-calibrate')?.addEventListener('click', () => setCalibrateMode(false));
+
+  calSlider?.addEventListener('input', (e) => {
+    const pct = Number(e.target.value);
+    draftCup.r = pct / 100;
+    if (calRadiusVal) calRadiusVal.textContent = `${pct}%`;
+    drawCup();
+  });
+
+  let draggingCup = false;
+  const moveCenterFromEvent = (ev) => {
+    if (!cupCanvas) return;
+    const rect = cupCanvas.getBoundingClientRect();
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    draftCup.cx = Math.max(0.2, Math.min(0.8, nx));
+    draftCup.cy = Math.max(0.2, Math.min(0.8, ny));
+    drawCup();
+  };
+
+  cupCanvas?.addEventListener('pointerdown', (ev) => {
+    if (!calibrateMode) return;
+    draggingCup = true;
+    cupCanvas.setPointerCapture?.(ev.pointerId);
+    moveCenterFromEvent(ev);
+  });
+  cupCanvas?.addEventListener('pointermove', (ev) => {
+    if (!calibrateMode || !draggingCup) return;
+    moveCenterFromEvent(ev);
+  });
+  cupCanvas?.addEventListener('pointerup', () => {
+    draggingCup = false;
+  });
+  cupCanvas?.addEventListener('pointercancel', () => {
+    draggingCup = false;
+  });
+
+  container.querySelector('#btn-apply-calibrate')?.addEventListener('click', async () => {
+    const updated = await reanalyzeWithCustomCup(record.imageDataUrl, draftCup, {
+      pattern: record.pattern,
+      foamFeel: record.foamFeel
+    });
+    record.geometry = updated.geometry;
+    if (record.type === 'video' && record.metrics.stability != null) {
+      record.metrics = {
+        ...updated.metrics,
+        stability: record.metrics.stability,
+        pace: record.metrics.pace,
+        total: Math.round(updated.metrics.total * 0.68 + record.metrics.stability * 0.17 + record.metrics.pace * 0.15)
+      };
+    } else {
+      record.metrics = updated.metrics;
+    }
+    record.coaching = updated.coaching;
+    if (isSaved) {
+      onUpdateVoiceMemo?.(record);
+    }
+    mountReportView(container, { ...options, record, autoSpeak: false });
   });
 
   // Keyframe click -> jump video player & read phase tip

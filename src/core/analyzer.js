@@ -81,70 +81,203 @@ export function drawSquareCrop(source, size = ANALYSIS_SIZE) {
 }
 
 /**
- * Detect the interior coffee cup circle inside a centered top-down photograph.
- * Handles both white/cream ceramic rims and dark stoneware rims without breaking on wood tables.
+ * Robust coarse-to-fine circular cup-interior detector.
+ * Works accurately on close-up smartphone shots (r up to 0.48), off-center cups,
+ * white ceramic rims on speckled stone, and dark stoneware cups on wood tables.
  */
-function detectCupCircle(data, size) {
-  const half = size / 2;
-  const angles = 36;
-  const edgeRadii = [];
-  const edgePoints = [];
+function detectCupCircle(canvas, size) {
+  const S = 128;
+  const smallCanvas = document.createElement('canvas');
+  smallCanvas.width = S;
+  smallCanvas.height = S;
+  const sctx = smallCanvas.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(canvas, 0, 0, size, size, 0, 0, S, S);
+  const d = sctx.getImageData(0, 0, S, S).data;
 
-  for (let a = 0; a < angles; a++) {
-    const theta = (a / angles) * Math.PI * 2;
-    const cos = Math.cos(theta);
-    const sin = Math.sin(theta);
+  const crema = new Float32Array(S * S);
+  const foam = new Float32Array(S * S);
+  const lum = new Float32Array(S * S);
+  const sat = new Float32Array(S * S);
 
-    let lastCremaR = 0;
-    let rimBoundaryR = 0;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const p = y * S + x;
+      const idx = p * 4;
+      const r = d[idx];
+      const g = d[idx + 1];
+      const b = d[idx + 2];
+      const L = getLuminance(r, g, b);
+      const hsl = rgbToHsl(r, g, b);
+      lum[p] = L;
+      sat[p] = hsl.s;
 
-    // March from 22% to 46% radius looking for coffee->rim boundary
-    for (let r = Math.floor(size * 0.20); r <= Math.floor(size * 0.45); r += 2) {
-      const x = Math.round(half + cos * r);
-      const y = Math.round(half + sin * r);
-      if (x < 2 || x >= size - 2 || y < 2 || y >= size - 2) break;
-      const idx = (y * size + x) * 4;
-      const R = data[idx];
-      const G = data[idx + 1];
-      const B = data[idx + 2];
-      const { h, s, l } = rgbToHsl(R, G, B);
+      // Espresso crema signature: warm golden/amber brown clearly distinct from white ceramic & gray stone
+      if (hsl.h >= 12 && hsl.h <= 52 && hsl.s >= 0.24 && hsl.l >= 0.16 && hsl.l <= 0.74 && r - b >= 24) {
+        crema[p] = 1.0;
+      } else if (hsl.h >= 12 && hsl.h <= 52 && hsl.s >= 0.18 && hsl.l >= 0.14 && hsl.l <= 0.78 && r - b >= 16) {
+        crema[p] = 0.45;
+      }
+      if (hsl.l >= 0.68 && hsl.s <= 0.26) {
+        foam[p] = 1.0;
+      }
+    }
+  }
 
-      const isWarmCrema = h >= 14 && h <= 48 && s >= 0.22 && l >= 0.22 && l <= 0.72;
-      const isMilkFoam = l >= 0.72 && s <= 0.30;
-      const isBrightRim = l >= 0.76 && s <= 0.14 && r > size * 0.27;
-      const isDarkRim = l <= 0.24 && r > size * 0.26;
+  const N_ANG = 48;
+  const cosTable = new Float32Array(N_ANG);
+  const sinTable = new Float32Array(N_ANG);
+  for (let i = 0; i < N_ANG; i++) {
+    const a = (i / N_ANG) * Math.PI * 2;
+    cosTable[i] = Math.cos(a);
+    sinTable[i] = Math.sin(a);
+  }
 
-      if (isWarmCrema || (isMilkFoam && r < size * 0.29)) {
-        lastCremaR = r;
-      } else if (lastCremaR > size * 0.23 && (isBrightRim || isDarkRim)) {
-        rimBoundaryR = r;
-        break;
+  const evalCircle = (cx, cy, r) => {
+    let innerCrema = 0;
+    let innerCoffee = 0;
+    let outerCrema = 0;
+    let rimEdge = 0;
+    let rimNonCrema = 0;
+    let validOuter = 0;
+
+    for (let i = 0; i < N_ANG; i++) {
+      const ca = cosTable[i];
+      const sa = sinTable[i];
+
+      // Sample 3 concentric rings inside the outer coffee zone (0.72r, 0.84r, 0.93r)
+      let cIn = 0;
+      let kIn = 0;
+      const fracs = [0.72, 0.84, 0.93];
+      for (let f = 0; f < 3; f++) {
+        const ix = Math.round(cx + ca * r * fracs[f]);
+        const iy = Math.round(cy + sa * r * fracs[f]);
+        if (ix >= 0 && ix < S && iy >= 0 && iy < S) {
+          const ip = iy * S + ix;
+          cIn += crema[ip];
+          kIn += crema[ip] > foam[ip] ? crema[ip] : foam[ip];
+        }
+      }
+      innerCrema += cIn / 3;
+      innerCoffee += kIn / 3;
+
+      const inX = Math.round(cx + ca * r * 0.92);
+      const inY = Math.round(cy + sa * r * 0.92);
+      const out1X = Math.round(cx + ca * r * 1.04);
+      const out1Y = Math.round(cy + sa * r * 1.04);
+      const out2X = Math.round(cx + ca * r * 1.11);
+      const out2Y = Math.round(cy + sa * r * 1.11);
+
+      if (inX >= 0 && inX < S && inY >= 0 && inY < S && out1X >= 0 && out1X < S && out1Y >= 0 && out1Y < S) {
+        validOuter++;
+        const inP = inY * S + inX;
+        const out1P = out1Y * S + out1X;
+        let oC = crema[out1P];
+        if (out2X >= 0 && out2X < S && out2Y >= 0 && out2Y < S) {
+          oC = 0.65 * oC + 0.35 * crema[out2Y * S + out2X];
+        }
+        outerCrema += oC;
+
+        const dlum = Math.abs(lum[out1P] - lum[inP]);
+        const dsat = sat[inP] - sat[out1P];
+        const isBrightRim = lum[out1P] > 165 && sat[out1P] < 0.22;
+        const isDarkRim = lum[out1P] < 85;
+        const rimSignal =
+          Math.min(1.0, dlum / 55) * 0.55 +
+          (isBrightRim || isDarkRim ? 0.45 : Math.max(0, dsat) * 0.8);
+        rimEdge += rimSignal;
+        if (oC < 0.25) rimNonCrema += 1;
+      } else {
+        outerCrema += 0.35;
       }
     }
 
-    if (rimBoundaryR > size * 0.25 && rimBoundaryR < size * 0.43) {
-      edgeRadii.push(rimBoundaryR);
-      edgePoints.push({ x: half + cos * rimBoundaryR, y: half + sin * rimBoundaryR });
+    if (validOuter < N_ANG * 0.55) return -999;
+
+    innerCrema /= N_ANG;
+    innerCoffee /= N_ANG;
+    outerCrema /= N_ANG;
+    rimEdge /= validOuter;
+    rimNonCrema /= validOuter;
+
+    let midCoffee = 0;
+    let midCount = 0;
+    for (let i = 0; i < N_ANG; i += 3) {
+      const mx = Math.round(cx + cosTable[i] * r * 0.45);
+      const my = Math.round(cy + sinTable[i] * r * 0.45);
+      if (mx >= 0 && mx < S && my >= 0 && my < S) {
+        const mp = my * S + mx;
+        midCoffee += crema[mp] > foam[mp] ? crema[mp] : foam[mp];
+        midCount++;
+      }
+    }
+    midCoffee /= Math.max(1, midCount);
+
+    const cremaDrop = innerCrema - outerCrema;
+    const sizeBonus = (r / S) * 0.35;
+    return (
+      cremaDrop * 2.4 +
+      innerCoffee * 1.1 +
+      midCoffee * 0.8 +
+      rimEdge * 1.35 +
+      rimNonCrema * 0.85 +
+      sizeBonus
+    );
+  };
+
+  let bestScore = -999;
+  let bestCx = S * 0.5;
+  let bestCy = S * 0.5;
+  let bestR = S * 0.35;
+
+  // Coarse grid search across wide cup size & off-center range
+  const rMin = Math.round(S * 0.23);
+  const rMax = Math.round(S * 0.48);
+  for (let r = rMin; r <= rMax; r += 3) {
+    const cMin = Math.max(Math.round(S * 0.26), Math.round(r * 0.82));
+    const cMax = Math.min(Math.round(S * 0.74), S - Math.round(r * 0.82));
+    for (let cy = cMin; cy <= cMax; cy += 4) {
+      for (let cx = cMin; cx <= cMax; cx += 4) {
+        const sc = evalCircle(cx, cy, r);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestCx = cx;
+          bestCy = cy;
+          bestR = r;
+        }
+      }
     }
   }
 
-  let radius = size * 0.315;
-  let cx = half;
-  let cy = half;
-
-  if (edgeRadii.length >= 12) {
-    const sorted = [...edgeRadii].sort((a, b) => a - b);
-    radius = sorted[Math.floor(sorted.length * 0.5)] * 0.94;
-    const meanX = edgePoints.reduce((acc, p) => acc + p.x, 0) / edgePoints.length;
-    const meanY = edgePoints.reduce((acc, p) => acc + p.y, 0) / edgePoints.length;
-    cx = clamp(meanX, size * 0.43, size * 0.57);
-    cy = clamp(meanY, size * 0.43, size * 0.57);
+  // Fine pixel refinement around coarse winner
+  const refCx = bestCx;
+  const refCy = bestCy;
+  const refR = bestR;
+  for (let dr = -4; dr <= 4; dr++) {
+    const r = refR + dr;
+    if (r < S * 0.21 || r > S * 0.485) continue;
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const sc = evalCircle(refCx + dx, refCy + dy, r);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestCx = refCx + dx;
+          bestCy = refCy + dy;
+          bestR = r;
+        }
+      }
+    }
   }
 
+  // Fallback if image is not a recognizable coffee cup at all
+  if (bestScore < 1.2) {
+    return { cx: size * 0.5, cy: size * 0.5, radius: size * 0.36 };
+  }
+
+  const scale = size / S;
   return {
-    cx,
-    cy,
-    radius: clamp(radius, size * 0.26, size * 0.37)
+    cx: clamp(bestCx * scale, size * 0.22, size * 0.78),
+    cy: clamp(bestCy * scale, size * 0.22, size * 0.78),
+    radius: clamp(bestR * scale, size * 0.21, size * 0.485)
   };
 }
 
@@ -157,7 +290,13 @@ export function analyzeCupCanvas(canvas, options = {}) {
   const imgData = ctx.getImageData(0, 0, size, size);
   const data = imgData.data;
 
-  const cup = detectCupCircle(data, size);
+  const cup = options.overrideCup
+    ? {
+        cx: clamp(options.overrideCup.cx * size, size * 0.18, size * 0.82),
+        cy: clamp(options.overrideCup.cy * size, size * 0.18, size * 0.82),
+        radius: clamp(options.overrideCup.r * size, size * 0.18, size * 0.49)
+      }
+    : detectCupCircle(canvas, size);
   const innerR = cup.radius * 0.91;
   const innerR2 = innerR * innerR;
 
@@ -748,9 +887,18 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
 }
 
 /**
+ * Re-run local CV analysis using a user-adjusted cup circle ({ cx, cy, r } normalized 0..1).
+ */
+export async function reanalyzeWithCustomCup(imageDataUrl, customCup, options = {}) {
+  const img = await loadImageElement(imageDataUrl);
+  const { canvas } = drawSquareCrop(img, ANALYSIS_SIZE);
+  return analyzeCupCanvas(canvas, { ...options, overrideCup: customCup });
+}
+
+/**
  * Draw tasteful, high-legibility coach annotation overlay onto a display canvas.
  */
-export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, showOverlay = true) {
+export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, showOverlay = true, calibrateMode = false) {
   const size = 560;
   canvas.width = size;
   canvas.height = size;
@@ -774,19 +922,19 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
 
   ctx.save();
 
-  // Subtle dark vignette outside cup so guide lines pop gently
+  // Outer cup inner-lip guide ring
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255, 250, 240, 0.78)';
-  ctx.lineWidth = 2.5;
-  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = calibrateMode ? '#FFD166' : 'rgba(255, 250, 240, 0.85)';
+  ctx.lineWidth = calibrateMode ? 4 : 2.8;
+  ctx.setLineDash(calibrateMode ? [10, 6] : [8, 6]);
   ctx.stroke();
 
-  // Ideal vertical center axis through cup center
+  // Ideal vertical & subtle horizontal center reference through cup center
   ctx.beginPath();
-  ctx.moveTo(cx, cy - r * 0.88);
-  ctx.lineTo(cx, cy + r * 0.88);
-  ctx.strokeStyle = 'rgba(255, 214, 138, 0.72)';
+  ctx.moveTo(cx, cy - r * 0.92);
+  ctx.lineTo(cx, cy + r * 0.92);
+  ctx.strokeStyle = 'rgba(255, 214, 138, 0.78)';
   ctx.lineWidth = 2;
   ctx.setLineDash([5, 5]);
   ctx.stroke();
@@ -794,16 +942,33 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
   // Ideal center crosshair
   ctx.setLineDash([]);
   ctx.beginPath();
-  ctx.moveTo(cx - 10, cy);
-  ctx.lineTo(cx + 10, cy);
-  ctx.moveTo(cx, cy - 10);
-  ctx.lineTo(cx, cy + 10);
-  ctx.strokeStyle = 'rgba(255, 248, 232, 0.9)';
-  ctx.lineWidth = 2;
+  ctx.moveTo(cx - 11, cy);
+  ctx.lineTo(cx + 11, cy);
+  ctx.moveTo(cx, cy - 11);
+  ctx.lineTo(cx, cy + 11);
+  ctx.strokeStyle = calibrateMode ? '#FFD166' : 'rgba(255, 248, 232, 0.94)';
+  ctx.lineWidth = 2.4;
   ctx.stroke();
 
-  // Detected symmetry axis (if tilted >= 4 degrees)
-  if (geometry.hasVisibleArt && Math.abs(geometry.tiltDeg) >= 4) {
+  if (calibrateMode) {
+    // Draw clear drag hint banner while user aligns cup circle manually
+    ctx.font = '600 18px "PingFang SC", "Microsoft YaHei", sans-serif';
+    const label = '拖动圆心对准杯口 · 调好后点重算评分';
+    const tw = ctx.measureText(label).width;
+    const w = tw + 28;
+    const x = Math.max(12, (size - w) / 2);
+    ctx.fillStyle = 'rgba(35, 22, 15, 0.88)';
+    roundRect(ctx, x, 18, w, 38, 19);
+    ctx.fill();
+    ctx.fillStyle = '#FFD166';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + 14, 38);
+    ctx.restore();
+    return;
+  }
+
+  // Detected symmetry axis (if tilted >= 5 degrees)
+  if (geometry.hasVisibleArt && Math.abs(geometry.tiltDeg) >= 5) {
     const rad = (geometry.tiltDeg * Math.PI) / 180;
     const dx = Math.sin(rad) * r * 0.72;
     const dy = Math.cos(rad) * r * 0.72;
@@ -815,7 +980,7 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
     ctx.stroke();
   }
 
-  // Detected foam centroid dot + offset arrow if shifted noticeably
+  // Detected foam centroid dot + offset vector if shifted noticeably
   if (geometry.hasVisibleArt) {
     const offDist = Math.hypot(fx - cx, fy - cy);
     if (offDist > 12) {
@@ -836,25 +1001,30 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
     ctx.stroke();
   }
 
-  // Draw crisp readable diagnostic pills at top/bottom inside frame
+  // Draw crisp readable diagnostic pills at top
   const pills = [];
   const offX = geometry.offsetXNorm;
   const offY = geometry.offsetYNorm;
-  if (Math.abs(offX) > 0.12) {
-    pills.push({
-      text: offX > 0 ? `落点偏右 ${Math.round(Math.abs(offX) * 100)}%` : `落点偏左 ${Math.round(Math.abs(offX) * 100)}%`,
-      tone: 'warn'
-    });
-  } else if (Math.abs(offY) > 0.14) {
-    pills.push({
-      text: offY > 0 ? '图案略靠下' : '图案略靠上',
-      tone: 'warn'
-    });
+  const absX = Math.abs(offX);
+  const absY = Math.abs(offY);
+
+  if (absX > 0.11 || absY > 0.14) {
+    if (absX >= absY * 0.85 && absX > 0.11) {
+      pills.push({
+        text: offX > 0 ? `落点偏右 ${Math.round(absX * 100)}%` : `落点偏左 ${Math.round(absX * 100)}%`,
+        tone: 'warn'
+      });
+    } else {
+      pills.push({
+        text: offY > 0 ? `图案靠下 ${Math.round(absY * 100)}%` : `图案靠上 ${Math.round(absY * 100)}%`,
+        tone: 'warn'
+      });
+    }
   } else {
     pills.push({ text: '✓ 居中位置很准', tone: 'good' });
   }
 
-  if (Math.abs(geometry.tiltDeg) >= 5) {
+  if (Math.abs(geometry.tiltDeg) >= 6) {
     pills.push({
       text: `轴线偏斜约 ${Math.abs(geometry.tiltDeg)}°`,
       tone: 'warn'
