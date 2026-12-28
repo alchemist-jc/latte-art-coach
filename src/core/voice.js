@@ -249,6 +249,65 @@ class VoiceManager {
     window.speechSynthesis.speak(utter);
   }
 
+  /**
+   * Convert a stored data:audio/...;base64,... string cleanly into an in-memory Blob URL
+   * and play it through our blessed audio element (fixes Android/iOS history playback bugs).
+   */
+  async playStoredAudio(audioDataUrl, { onStart, onEnd, onError } = {}) {
+    if (!audioDataUrl) {
+      onError?.('这条记录还没有录音');
+      onEnd?.();
+      return;
+    }
+
+    this.stop();
+    const token = this._playToken;
+    const audio = this._ensureAudioElement();
+    if (!audio) {
+      onError?.('当前浏览器不支持音频播放');
+      onEnd?.();
+      return;
+    }
+
+    let blobUrl = null;
+    try {
+      const blob = dataUrlToBlob(audioDataUrl);
+      blobUrl = URL.createObjectURL(blob);
+    } catch {
+      blobUrl = audioDataUrl;
+    }
+
+    this.speaking = true;
+    onStart?.();
+
+    await new Promise((resolve) => {
+      const done = (failed = false) => {
+        audio.onended = null;
+        audio.onerror = null;
+        if (blobUrl && blobUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {}
+        }
+        if (failed) onError?.('音频播放失败，请再点一次试试');
+        resolve();
+      };
+      audio.onended = () => done(false);
+      audio.onerror = () => done(true);
+      audio.src = blobUrl;
+      audio.playbackRate = 1.0;
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.catch(() => done(true));
+      }
+    });
+
+    if (token === this._playToken) {
+      this.speaking = false;
+      onEnd?.();
+    }
+  }
+
   speak(text, opts = {}) {
     if (opts.clips && opts.clips.length > 0) {
       return this.playClips(opts.clips, { ...opts, fallbackText: text });
@@ -257,99 +316,118 @@ class VoiceManager {
   }
 }
 
+export function dataUrlToBlob(dataUrl) {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) throw new Error('Invalid data URL');
+  const header = dataUrl.slice(0, commaIdx);
+  const b64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/data:([^;]+)/i);
+  const mime = mimeMatch ? mimeMatch[1] : 'audio/webm';
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
 export const voiceCoach = new VoiceManager();
 
 /**
- * Combined Voice Memo recorder:
- * Captures real audio clip via MediaRecorder (saved as data URL for replay)
- * AND simultaneously transcribes Mandarin via Web SpeechRecognition when supported.
+ * Pure Offline Local Voice Memo Recorder (Zero Google STT / Zero VPN / Zero Android mic lock!).
+ * Uses MediaRecorder with 250ms timeslice + universal MP4/WebM MIME priority so every recording
+ * reliably persists to IndexedDB and replays cleanly from history on Android & iOS.
  */
 export class VoiceMemoRecorder {
   constructor() {
     this.mediaRecorder = null;
     this.stream = null;
     this.chunks = [];
-    this.recognition = null;
-    this.transcript = '';
     this.recording = false;
+    this.startedAt = 0;
+    this.mimeType = '';
   }
 
-  async start({ onTranscript, onStatus, onError }) {
-    this.transcript = '';
+  async start({ onStatus, onError }) {
     this.chunks = [];
+    this.startedAt = 0;
+    this.mimeType = '';
 
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRec) {
-      try {
-        this.recognition = new SpeechRec();
-        this.recognition.lang = 'zh-CN';
-        this.recognition.continuous = true;
-        this.recognition.interimResults = true;
-        this.recognition.onresult = (event) => {
-          let text = '';
-          for (let i = 0; i < event.results.length; i++) {
-            text += event.results[i][0].transcript;
-          }
-          this.transcript = text.trim();
-          onTranscript?.(this.transcript);
-        };
-        this.recognition.onerror = () => {};
-        this.recognition.start();
-      } catch {
-        this.recognition = null;
-      }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      onError?.('当前浏览器未开放麦克风录音功能，请在手机 HTTPS 浏览器中打开。');
+      return false;
     }
 
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported('audio/mp4')
-          ? 'audio/mp4'
-          : '';
-        this.mediaRecorder = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined);
-        this.mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) this.chunks.push(e.data);
-        };
-        this.mediaRecorder.start();
-        this.recording = true;
-        onStatus?.('recording');
-        return true;
-      } catch {
-        if (this.recognition) {
-          this.recording = true;
-          onStatus?.('recording');
-          return true;
-        }
-        onError?.('未能打开麦克风权限，请在浏览器中允许麦克风，或直接点击下方标签记录。');
-        return false;
-      }
-    } else {
-      onError?.('当前浏览器不支持录音，可以直接点选标签完成记录。');
+    if (typeof MediaRecorder === 'undefined') {
+      onError?.('当前浏览器暂不支持录音。');
+      return false;
+    }
+
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+
+      const candidates = [
+        'audio/mp4',
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus'
+      ];
+      this.mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      this.mediaRecorder = new MediaRecorder(
+        this.stream,
+        this.mimeType ? { mimeType: this.mimeType } : undefined
+      );
+
+      this.mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) this.chunks.push(e.data);
+      };
+
+      // Use 250ms timeslice so mobile browsers flush audio packets continuously
+      this.mediaRecorder.start(250);
+      this.startedAt = Date.now();
+      this.recording = true;
+      onStatus?.('recording');
+      return true;
+    } catch (err) {
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      onError?.(
+        denied
+          ? '未允许麦克风权限，请在浏览器地址栏左侧开启麦克风后重试。'
+          : '麦克风被占用或不可用，请关闭其他录音应用后重试。'
+      );
       return false;
     }
   }
 
   async stop() {
     this.recording = false;
-    if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch {}
-      this.recognition = null;
-    }
+    const durationSec = Math.max(1, Math.round((Date.now() - (this.startedAt || Date.now())) / 1000));
 
     let audioDataUrl = null;
+    let audioMime = this.mimeType || 'audio/webm';
+
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       audioDataUrl = await new Promise((resolve) => {
         this.mediaRecorder.onstop = () => {
-          const blob = new Blob(this.chunks, { type: this.mediaRecorder.mimeType || 'audio/webm' });
+          audioMime = this.mediaRecorder.mimeType || this.mimeType || 'audio/webm';
+          const blob = new Blob(this.chunks, { type: audioMime });
+          if (blob.size < 120) {
+            resolve(null);
+            return;
+          }
           const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result);
+          reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
           reader.onerror = () => resolve(null);
           reader.readAsDataURL(blob);
         };
+        try {
+          if (typeof this.mediaRecorder.requestData === 'function') {
+            this.mediaRecorder.requestData();
+          }
+        } catch {}
         this.mediaRecorder.stop();
       });
     }
@@ -360,8 +438,9 @@ export class VoiceMemoRecorder {
     }
 
     return {
-      transcript: this.transcript,
-      audioDataUrl
+      audioDataUrl,
+      audioMime,
+      durationSec
     };
   }
 }

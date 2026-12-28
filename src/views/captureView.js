@@ -1,15 +1,8 @@
 import { analyzePhotoSource, analyzeVideoSource } from '../core/analyzer.js';
-import {
-  CALIBRATION_SAMPLES,
-  FOAM_FEELS,
-  PATTERNS,
-  SAMPLE_PHOTOS,
-  SAMPLE_VIDEO,
-  getPatternById
-} from '../core/constants.js';
+import { getPatternById } from '../core/constants.js';
 import { detectEnvironment } from '../core/env.js';
 import { computeStats, enhanceWithChinaAI } from '../core/storage.js';
-import { VoiceMemoRecorder, voiceCoach } from '../core/voice.js';
+import { voiceCoach } from '../core/voice.js';
 import { openLiveCameraModal } from '../components/cameraModal.js';
 import { ICONS, escapeHtml } from '../components/icons.js';
 import { mountReportView } from '../components/reportView.js';
@@ -23,19 +16,12 @@ function getGreetingText() {
 }
 
 export function renderCaptureView(container, ctx) {
-  const { state, onSaveSession, onNavigate, showToast } = ctx;
-  const stats = computeStats(state.sessions);
+  const { state, onSaveSession, onDeleteSession, onNavigate, showToast, pendingDebugSample } = ctx;
   const env = detectEnvironment();
 
-  let selectedPattern = state.draftPattern || state.settings.defaultPattern || 'heart';
-  let selectedFoam = 'unknown';
-  let draftVoiceText = '';
-  let draftAudioUrl = null;
   let activeReport = null;
   let activeVideoUrl = null;
-  let activeSaved = false;
   let activeSheet = null;
-  const voiceRecorder = new VoiceMemoRecorder();
 
   const closeActionSheet = () => {
     if (activeSheet) {
@@ -54,7 +40,7 @@ export function renderCaptureView(container, ctx) {
   };
 
   /**
-   * Opens a clean, Dad-friendly Bottom Action Sheet letting the user explicitly pick
+   * Clean Dad-friendly Bottom Action Sheet letting the user explicitly pick
    * direct rear camera OR phone gallery (fixes Android Photo Picker skipping camera).
    */
   const openCaptureSheet = (kind) => {
@@ -155,9 +141,7 @@ export function renderCaptureView(container, ctx) {
       closeActionSheet();
       openLiveCameraModal({
         mode: 'photo',
-        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile),
-        onFallbackDemo: () =>
-          runPhotoAnalysis(SAMPLE_PHOTOS[1].url, SAMPLE_PHOTOS[1].pattern, SAMPLE_PHOTOS[1].foamFeel)
+        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile)
       });
     });
   };
@@ -165,6 +149,8 @@ export function renderCaptureView(container, ctx) {
   const renderHome = () => {
     cleanupActiveVideoUrl();
     closeActionSheet();
+    const stats = computeStats(state.sessions);
+
     container.innerHTML = `
       <div class="stack-lg" id="capture-home">
         <!-- Warm Daily Greeting & Gentle Nudge -->
@@ -175,7 +161,7 @@ export function renderCaptureView(container, ctx) {
               ${
                 stats.practicedToday
                   ? `今天已经练了 <strong>${stats.todayCount}</strong> 杯，坚持得真不错！再来一杯看看能不能破最高分？`
-                  : `今天还没打卡哦，做好咖啡后<strong>拍张照片或录段视频</strong>，教练立刻给你打分提建议。`
+                  : `做好咖啡后<strong>拍张照片或录段视频</strong>，教练自动识图案、打分并给你提改进建议。`
               }
             </p>
           </div>
@@ -202,8 +188,8 @@ export function renderCaptureView(container, ctx) {
             : ''
         }
 
-        <!-- Clean Two-Tile Capture Hero (Clicking opens clear Camera vs Album sheet — no extra cluttered small buttons!) -->
-        <section class="stack-sm capture-dropzone" id="capture-dropzone">
+        <!-- Clean Two-Tile Capture Hero -->
+        <section class="stack-md capture-dropzone" id="capture-dropzone">
           <div class="capture-grid">
             <button type="button" class="action-tile action-tile-primary" id="btn-pick-photo">
               <div class="action-tile-icon">${ICONS.camera}</div>
@@ -222,108 +208,9 @@ export function renderCaptureView(container, ctx) {
             </button>
           </div>
 
-          <button type="button" class="btn btn-secondary btn-block" id="btn-jump-voice-coach" style="min-height:46px;font-size:var(--text-sm);">
+          <button type="button" class="btn btn-secondary btn-block" id="btn-jump-voice-coach" style="min-height:50px;font-size:var(--text-sm);">
             🎧 拉花时双手没空看屏幕？点这里开启免提语音陪练
           </button>
-        </section>
-
-        <!-- Zero-Typing Tap Controls + Voice Note -->
-        <section class="card stack-md">
-          <div class="stack-sm">
-            <div class="row-between">
-              <strong style="font-size:var(--text-base);">这杯准备拉什么图案？（点一下就行）</strong>
-              <span style="font-size:var(--text-xs);color:var(--ink-muted);">免打字选择</span>
-            </div>
-            <div class="chip-row" id="pattern-chip-row">
-              ${PATTERNS.map(
-                (p) => `
-                <button type="button" class="choice-chip ${p.id === selectedPattern ? 'selected' : ''}" data-pattern="${p.id}" id="chip-pattern-${p.id}">
-                  <span>${p.icon}</span>
-                  <span>${p.shortName}</span>
-                </button>
-              `
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="stack-sm">
-            <strong style="font-size:var(--text-sm);color:var(--ink-secondary);">刚才奶泡手感怎么样？（可选）</strong>
-            <div class="chip-row" id="foam-chip-row">
-              ${FOAM_FEELS.map(
-                (f) => `
-                <button type="button" class="choice-chip ${f.id === selectedFoam ? 'selected' : ''}" data-foam="${f.id}" id="chip-foam-${f.id}">
-                  ${f.label}
-                </button>
-              `
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="voice-memo-bar">
-            <button type="button" class="mic-btn" id="btn-draft-mic">
-              <span style="width:18px;height:18px;display:inline-flex;">${ICONS.mic}</span>
-              <span id="draft-mic-label">按一下说心得</span>
-            </button>
-            <div class="voice-memo-text" id="draft-voice-text">
-              ${
-                draftVoiceText
-                  ? `已记录语音：“${escapeHtml(draftVoiceText)}”`
-                  : '不想打字？直接说一句，比如“今天奶泡打得偏厚”'
-              }
-            </div>
-          </div>
-        </section>
-
-        <!-- Instant Real Sample Cups & Demo Video Strip -->
-        <section class="card stack-sm">
-          <div class="row-between">
-            <div>
-              <h2 class="section-heading" style="font-size:var(--text-lg);">手边没咖啡？先用示范杯试试</h2>
-              <p class="section-sub">点击任意示范图或动作视频，直接体验真实视觉划线与语音点评</p>
-            </div>
-          </div>
-          <div class="sample-strip">
-            ${SAMPLE_PHOTOS.map(
-              (sp) => `
-              <button type="button" class="sample-card" data-sample-photo="${sp.id}" id="btn-${sp.id}">
-                <img class="sample-thumb" src="${sp.url}" alt="${escapeHtml(sp.title)}" />
-                <div>
-                  <div class="sample-title">${escapeHtml(sp.title)}</div>
-                  <div class="sample-sub">${escapeHtml(sp.subtitle)}</div>
-                </div>
-              </button>
-            `
-            ).join('')}
-            <button type="button" class="sample-card" id="btn-sample-video">
-              <div class="sample-video-badge">
-                <span style="width:20px;height:20px;display:inline-flex;">${ICONS.play}</span>
-                <span>9秒视频</span>
-              </div>
-              <div>
-                <div class="sample-title">${escapeHtml(SAMPLE_VIDEO.title)}</div>
-                <div class="sample-sub">${escapeHtml(SAMPLE_VIDEO.subtitle)}</div>
-              </div>
-            </button>
-          </div>
-
-          <details id="calibration-drawer" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-subtle);">
-            <summary style="cursor:pointer;font-size:var(--text-sm);font-weight:700;color:var(--accent-deep);padding:4px 0;">
-              🧪 查看 5 种典型拉花失误校准样本（点开可逐个试听真人针对性诊断）
-            </summary>
-            <div class="sample-strip" style="margin-top:10px;">
-              ${CALIBRATION_SAMPLES.map(
-                (cs) => `
-                <button type="button" class="sample-card" data-cal-sample="${cs.id}" id="btn-${cs.id}">
-                  <img class="sample-thumb" src="${cs.url}" alt="${escapeHtml(cs.title)}" />
-                  <div>
-                    <div class="sample-title">${escapeHtml(cs.title)}</div>
-                    <div class="sample-sub">${escapeHtml(cs.subtitle)}</div>
-                  </div>
-                </button>
-              `
-              ).join('')}
-            </div>
-          </details>
         </section>
       </div>
     `;
@@ -336,7 +223,7 @@ export function renderCaptureView(container, ctx) {
       <div class="card loading-bar-wrap" id="analyzing-panel">
         <div style="font-size:38px;margin-bottom:8px;">☕</div>
         <h2 class="section-heading" id="analyzing-title">${escapeHtml(title)}</h2>
-        <p class="section-sub" id="analyzing-sub">正在精准定位杯口圆心、图案对称度、黑白对比和奶泡细腻度…</p>
+        <p class="section-sub" id="analyzing-sub">正在精准定位杯口圆心、自动识别图案、计算对称度与奶泡细腻度…</p>
         <div class="progress-track">
           <div class="progress-fill" id="analyzing-fill" style="width:${pct}%"></div>
         </div>
@@ -351,56 +238,56 @@ export function renderCaptureView(container, ctx) {
     if (sub && subText) sub.textContent = subText;
   };
 
-  const showReport = (record, videoPlaybackUrl = null) => {
+  const showReport = (record, videoPlaybackUrl = null, existingAvg = null) => {
     cleanupActiveVideoUrl();
     activeReport = record;
     activeVideoUrl = videoPlaybackUrl;
-    activeSaved = false;
-
-    const existingAvg = state.sessions.length
-      ? Math.round(state.sessions.reduce((a, s) => a + (s.metrics?.total || 0), 0) / state.sessions.length)
-      : null;
 
     mountReportView(container, {
       record: activeReport,
+      allSessions: state.sessions,
       videoPlaybackUrl: activeVideoUrl,
-      isSaved: activeSaved,
+      fromHistory: false,
       avgBaseline: existingAvg,
       autoSpeak: state.settings.autoSpeak,
-      onSave: async (rec) => {
+      onUpdateRecord: async (rec) => {
         await onSaveSession(rec);
-        activeSaved = true;
-        showToast('已保存到成长记录！继续保持好手感 ☕');
       },
-      onUpdateVoiceMemo: async (rec) => {
-        if (activeSaved) {
-          await onSaveSession(rec);
-          showToast('已更新保存');
-        }
+      onDelete: async (id) => {
+        await onDeleteSession(id);
+        activeReport = null;
+        showToast('已删除这杯记录');
+        renderHome();
       },
       onBack: () => {
         activeReport = null;
         renderHome();
       },
-      onPracticeNext: (patternId) => {
-        onNavigate('coach', { pattern: patternId });
-      }
+      showToast
     });
   };
 
-  const runPhotoAnalysis = async (srcOrFile, overridePattern, overrideFoam) => {
-    const pattern = overridePattern || selectedPattern;
-    const foamFeel = overrideFoam || selectedFoam;
+  const runPhotoAnalysis = async (srcOrFile, overridePattern = 'auto', overrideFoam = 'unknown') => {
+    // Capture baseline average BEFORE saving this new cup
+    const existingAvg = state.sessions.length
+      ? Math.round(state.sessions.reduce((a, s) => a + (s.metrics?.total || 0), 0) / state.sessions.length)
+      : null;
+
     renderLoading('教练正在仔细看这杯拉花…', 35);
     try {
-      const result = await analyzePhotoSource(srcOrFile, { pattern, foamFeel });
+      const result = await analyzePhotoSource(srcOrFile, {
+        pattern: overridePattern,
+        foamFeel: overrideFoam
+      });
       updateLoading(82, state.settings.aiEnabled ? '正在连接国内视觉大模型补充点评…' : '正在生成专属改进方案…');
 
       const record = {
         id: `cup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         createdAt: Date.now(),
-        pattern,
-        foamFeel,
+        pattern: result.pattern,
+        detectedPattern: result.detectedPattern,
+        patternSource: result.patternSource || 'auto',
+        foamFeel: overrideFoam,
         type: 'photo',
         engine: result.engine,
         metrics: result.metrics,
@@ -408,12 +295,14 @@ export function renderCaptureView(container, ctx) {
         coaching: result.coaching,
         imageDataUrl: result.imageDataUrl,
         thumbDataUrl: result.thumbDataUrl,
-        voiceTranscript: draftVoiceText,
-        audioDataUrl: draftAudioUrl,
+        voiceTranscript: '',
+        audioDataUrl: null,
+        audioMime: null,
+        voiceDurationSec: 0,
         isSample: false
       };
 
-      const aiUpgrade = await enhanceWithChinaAI(record, state.settings, getPatternById(pattern).name);
+      const aiUpgrade = await enhanceWithChinaAI(record, state.settings, getPatternById(record.pattern).name);
       if (aiUpgrade?.coaching) {
         record.engine = `china-ai:${state.settings.aiModel}`;
         record.coaching = {
@@ -423,23 +312,25 @@ export function renderCaptureView(container, ctx) {
         };
       }
 
-      draftVoiceText = '';
-      draftAudioUrl = null;
-      showReport(record, null);
+      // Auto-save immediately so Dad never has to worry about forgetting to save
+      await onSaveSession(record);
+      showReport(record, null, existingAvg);
     } catch (err) {
       showToast(err.message || '照片分析遇到小问题，请再试一次');
       renderHome();
     }
   };
 
-  const runVideoAnalysis = async (videoUrlOrFile, overridePattern, overrideFoam) => {
-    const pattern = overridePattern || selectedPattern;
-    const foamFeel = overrideFoam || selectedFoam;
+  const runVideoAnalysis = async (videoUrlOrFile, overridePattern = 'auto', overrideFoam = 'unknown') => {
+    const existingAvg = state.sessions.length
+      ? Math.round(state.sessions.reduce((a, s) => a + (s.metrics?.total || 0), 0) / state.sessions.length)
+      : null;
+
     renderLoading('教练正在逐帧拆解拉花动作视频…', 10);
     try {
       const result = await analyzeVideoSource(
         videoUrlOrFile,
-        { pattern, foamFeel },
+        { pattern: overridePattern, foamFeel: overrideFoam },
         (pct) => {
           const msg =
             pct < 40
@@ -454,8 +345,10 @@ export function renderCaptureView(container, ctx) {
       const record = {
         id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         createdAt: Date.now(),
-        pattern,
-        foamFeel,
+        pattern: result.pattern,
+        detectedPattern: result.detectedPattern,
+        patternSource: result.patternSource || 'auto',
+        foamFeel: overrideFoam,
         type: 'video',
         engine: result.engine,
         metrics: result.metrics,
@@ -464,12 +357,14 @@ export function renderCaptureView(container, ctx) {
         coaching: result.coaching,
         imageDataUrl: result.imageDataUrl,
         thumbDataUrl: result.thumbDataUrl,
-        voiceTranscript: draftVoiceText,
-        audioDataUrl: draftAudioUrl,
+        voiceTranscript: '',
+        audioDataUrl: null,
+        audioMime: null,
+        voiceDurationSec: 0,
         isSample: false
       };
 
-      const aiUpgrade = await enhanceWithChinaAI(record, state.settings, getPatternById(pattern).name);
+      const aiUpgrade = await enhanceWithChinaAI(record, state.settings, getPatternById(record.pattern).name);
       if (aiUpgrade?.coaching) {
         record.engine = `china-ai:${state.settings.aiModel}`;
         record.coaching = {
@@ -479,9 +374,13 @@ export function renderCaptureView(container, ctx) {
         };
       }
 
-      draftVoiceText = '';
-      draftAudioUrl = null;
-      showReport(record, result.playableUrl || (typeof videoUrlOrFile === 'string' ? videoUrlOrFile : null));
+      // Auto-save immediately
+      await onSaveSession(record);
+      showReport(
+        record,
+        result.playableUrl || (typeof videoUrlOrFile === 'string' ? videoUrlOrFile : null),
+        existingAvg
+      );
     } catch (err) {
       showToast(err.message || '视频分析失败，请换一段较短的 MP4 视频试试');
       renderHome();
@@ -495,9 +394,9 @@ export function renderCaptureView(container, ctx) {
       (file.type && file.type.startsWith('video/')) ||
       /\.(mp4|mov|webm|m4v|3gp)$/i.test(file.name || '');
     if (isVideo) {
-      runVideoAnalysis(file);
+      runVideoAnalysis(file, 'auto');
     } else {
-      runPhotoAnalysis(file);
+      runPhotoAnalysis(file, 'auto');
     }
   };
 
@@ -527,98 +426,20 @@ export function renderCaptureView(container, ctx) {
     }
 
     container.querySelector('#btn-jump-voice-coach')?.addEventListener('click', () => {
-      onNavigate('coach', { pattern: selectedPattern });
-    });
-
-    // Pattern selection
-    container.querySelectorAll('#pattern-chip-row .choice-chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedPattern = btn.dataset.pattern;
-        state.draftPattern = selectedPattern;
-        container.querySelectorAll('#pattern-chip-row .choice-chip').forEach((b) => {
-          b.classList.toggle('selected', b.dataset.pattern === selectedPattern);
-        });
-      });
-    });
-
-    // Foam feel selection
-    container.querySelectorAll('#foam-chip-row .choice-chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedFoam = btn.dataset.foam;
-        container.querySelectorAll('#foam-chip-row .choice-chip').forEach((b) => {
-          b.classList.toggle('selected', b.dataset.foam === selectedFoam);
-        });
-      });
-    });
-
-    // Draft voice memo recorder
-    const btnMic = container.querySelector('#btn-draft-mic');
-    const micLabel = container.querySelector('#draft-mic-label');
-    const voiceTextEl = container.querySelector('#draft-voice-text');
-    btnMic?.addEventListener('click', async () => {
-      if (voiceRecorder.recording) {
-        const res = await voiceRecorder.stop();
-        btnMic.classList.remove('recording');
-        micLabel.textContent = '重新说一句';
-        draftVoiceText = res.transcript || '（已录好语音备忘）';
-        draftAudioUrl = res.audioDataUrl;
-        voiceTextEl.textContent = `已记录语音：“${draftVoiceText}”`;
-      } else {
-        voiceCoach.stop();
-        if (!env.isSecureContext || env.isIframe) {
-          showToast('当前环境限制麦克风权限，在正式 HTTPS 手机网页中即可一键语音记心得');
-          return;
-        }
-        const ok = await voiceRecorder.start({
-          onTranscript: (text) => {
-            voiceTextEl.textContent = `正在听写：${text || '请直接说话…'}`;
-          },
-          onStatus: () => {
-            btnMic.classList.add('recording');
-            micLabel.textContent = '说完点此结束';
-          },
-          onError: (msg) => {
-            showToast(msg);
-          }
-        });
-        if (!ok) btnMic.classList.remove('recording');
-      }
-    });
-
-    // Built-in real sample photos
-    container.querySelectorAll('[data-sample-photo]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        voiceCoach.unlockAudio();
-        const sample = SAMPLE_PHOTOS.find((s) => s.id === btn.dataset.samplePhoto);
-        if (!sample) return;
-        selectedPattern = sample.pattern;
-        selectedFoam = sample.foamFeel;
-        runPhotoAnalysis(sample.url, sample.pattern, sample.foamFeel);
-      });
-    });
-
-    // Built-in 5 calibrated failure samples
-    container.querySelectorAll('[data-cal-sample]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        voiceCoach.unlockAudio();
-        const sample = CALIBRATION_SAMPLES.find((s) => s.id === btn.dataset.calSample);
-        if (!sample) return;
-        selectedPattern = sample.pattern;
-        selectedFoam = sample.foamFeel;
-        runPhotoAnalysis(sample.url, sample.pattern, sample.foamFeel);
-      });
-    });
-
-    // Built-in real 9-second pouring video
-    container.querySelector('#btn-sample-video')?.addEventListener('click', () => {
-      voiceCoach.unlockAudio();
-      selectedPattern = SAMPLE_VIDEO.pattern;
-      selectedFoam = SAMPLE_VIDEO.foamFeel;
-      runVideoAnalysis(SAMPLE_VIDEO.url, SAMPLE_VIDEO.pattern, SAMPLE_VIDEO.foamFeel);
+      onNavigate('coach');
     });
   };
 
-  renderHome();
+  if (pendingDebugSample) {
+    // Launched from the hidden Developer Debug Menu in Settings
+    if (pendingDebugSample.kind === 'video') {
+      runVideoAnalysis(pendingDebugSample.url, 'auto', pendingDebugSample.foamFeel || 'unknown');
+    } else {
+      runPhotoAnalysis(pendingDebugSample.url, 'auto', pendingDebugSample.foamFeel || 'unknown');
+    }
+  } else {
+    renderHome();
+  }
 
   return () => {
     voiceCoach.stop();

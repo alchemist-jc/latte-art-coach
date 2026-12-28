@@ -1,7 +1,8 @@
-import { PATTERNS, getLevelForStats, getPatternById } from '../core/constants.js';
+import { getLevelForStats, getPatternById } from '../core/constants.js';
 import { computeStats } from '../core/storage.js';
-import { escapeHtml, formatDateTime, formatShortDate } from '../components/icons.js';
+import { ICONS, escapeHtml, formatDateTime, formatShortDate } from '../components/icons.js';
 import { mountReportView } from '../components/reportView.js';
+import { openShareModal } from '../components/shareModal.js';
 
 function renderTrendChartSvg(sessions, metricKey = 'total') {
   const chronological = [...sessions].sort((a, b) => a.createdAt - b.createdAt).slice(-12);
@@ -61,7 +62,7 @@ function renderTrendChartSvg(sessions, metricKey = 'total') {
 }
 
 export function renderProgressView(container, ctx) {
-  const { state, onDeleteSession, onSaveSession, onClearSamples, onNavigate, showToast } = ctx;
+  const { state, onDeleteSession, onSaveSession, onNavigate, showToast } = ctx;
 
   let metricKey = 'total';
   let filterType = 'all'; // 'all' | 'photo' | 'video'
@@ -70,14 +71,16 @@ export function renderProgressView(container, ctx) {
   let openSession = null;
 
   const renderDetail = (record) => {
-    const avg = state.sessions.length
-      ? Math.round(state.sessions.reduce((a, s) => a + (s.metrics?.total || 0), 0) / state.sessions.length)
+    const others = state.sessions.filter((s) => s.id !== record.id);
+    const avg = others.length
+      ? Math.round(others.reduce((a, s) => a + (s.metrics?.total || 0), 0) / others.length)
       : null;
 
     mountReportView(container, {
       record,
+      allSessions: state.sessions,
       videoPlaybackUrl: null,
-      isSaved: true,
+      fromHistory: true,
       avgBaseline: avg,
       autoSpeak: false,
       onBack: () => {
@@ -90,13 +93,10 @@ export function renderProgressView(container, ctx) {
         showToast('已删除这条拉花记录');
         renderMain();
       },
-      onUpdateVoiceMemo: async (updated) => {
+      onUpdateRecord: async (updated) => {
         await onSaveSession(updated);
-        showToast('语音心得已保存');
       },
-      onPracticeNext: (patternId) => {
-        onNavigate('coach', { pattern: patternId });
-      }
+      showToast
     });
   };
 
@@ -105,6 +105,40 @@ export function renderProgressView(container, ctx) {
     const stats = computeStats(sessions);
     const level = getLevelForStats(stats.totalCups, stats.avgScore);
     const chronological = [...sessions].sort((a, b) => a.createdAt - b.createdAt);
+
+    // Clean warm fresh-start state when 0 cups recorded yet
+    if (sessions.length === 0) {
+      container.innerHTML = `
+        <div class="stack-lg" id="progress-root">
+          <div class="row-between">
+            <div>
+              <h1 class="section-heading">我的成长轨迹</h1>
+              <p class="section-sub">每一杯都在积累手感，回头看进步最明显</p>
+            </div>
+          </div>
+
+          <section class="card card-warm stack-md" style="text-align:center;padding:38px 22px;" id="progress-empty-state">
+            <div style="font-size:48px;line-height:1;">☕</div>
+            <div class="stack-sm">
+              <h2 class="section-heading" style="font-size:var(--text-xl);">拍下你的第一杯，开启拉花日记</h2>
+              <p class="section-sub" style="max-width:340px;margin:0 auto;line-height:1.65;">
+                每次拍完照片或视频都会自动记入这里，慢慢就能看到自己的前后对比、进步曲线，还能一键生成海报发微信分享。
+              </p>
+            </div>
+            <div>
+              <button type="button" class="btn btn-primary" id="btn-empty-go-capture">
+                📸 去拍第一杯
+              </button>
+            </div>
+          </section>
+        </div>
+      `;
+
+      container.querySelector('#btn-empty-go-capture')?.addEventListener('click', () => {
+        onNavigate('capture');
+      });
+      return;
+    }
 
     if (chronological.length >= 2) {
       if (!compareLeftId || !sessions.some((s) => s.id === compareLeftId)) {
@@ -120,45 +154,20 @@ export function renderProgressView(container, ctx) {
     const compareDelta = leftCup && rightCup ? (rightCup.metrics?.total || 0) - (leftCup.metrics?.total || 0) : 0;
 
     const weeklyPct = Math.min(100, Math.round((stats.thisWeekCount / Math.max(1, state.settings.weeklyGoal)) * 100));
-    const hasSamples = sessions.some((s) => s.isSample);
     const filtered = sessions.filter((s) => filterType === 'all' || s.type === filterType);
-
-    const stages = PATTERNS.filter((p) => p.stage > 0).map((p) => {
-      const patCups = sessions.filter((s) => s.pattern === p.id);
-      const best = patCups.length ? Math.max(...patCups.map((c) => c.metrics?.total || 0)) : 0;
-      return { ...p, count: patCups.length, best, cleared: best >= p.passScore };
-    });
-    const firstUnclearedIdx = stages.findIndex((s) => !s.cleared);
 
     container.innerHTML = `
       <div class="stack-lg" id="progress-root">
-        <div class="row-between">
+        <div class="row-between" style="align-items:flex-start;">
           <div>
             <h1 class="section-heading">我的成长轨迹</h1>
-            <p class="section-sub">每一杯都在积累手感，回头看进步最明显</p>
+            <p class="section-sub">${level.badge} ${level.title} · ${level.desc}</p>
           </div>
-          <div class="streak-badge">
-            <span style="font-size:26px;">${level.badge}</span>
-            <div class="streak-meta">
-              <strong style="color:var(--ink-primary);font-size:var(--text-sm);">${level.title}</strong><br />
-              ${level.desc}
-            </div>
-          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-share-weekly" style="flex-shrink:0;">
+            <span style="width:17px;height:17px;display:inline-flex;">${ICONS.share}</span>
+            分享进步总结
+          </button>
         </div>
-
-        ${
-          hasSamples
-            ? `
-          <div class="card" style="padding:13px 16px;background:var(--gold-soft);border-color:rgba(184,122,36,0.28);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-            <span style="font-size:var(--text-sm);color:#6e460d;font-weight:600;">
-              ✨ 当前包含演示用的示例记录，方便先看懂趋势与对比功能。
-            </span>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-clear-samples-banner">
-              清空示例，开始记录我的拉花
-            </button>
-          </div>`
-            : ''
-        }
 
         <!-- 4 Summary Stats -->
         <section class="stats-strip">
@@ -269,43 +278,6 @@ export function renderProgressView(container, ctx) {
           <div id="trend-chart-wrap">${renderTrendChartSvg(sessions, metricKey)}</div>
         </section>
 
-        <!-- 4-Stage Beginner Roadmap -->
-        <section class="card stack-md">
-          <div>
-            <h2 class="section-heading" style="font-size:var(--text-lg);">新手四关进阶路线</h2>
-            <p class="section-sub">循序渐进，一关一关打通不迷茫</p>
-          </div>
-          <div class="roadmap-list">
-            ${stages
-              .map((st, idx) => {
-                const isCurrent = idx === firstUnclearedIdx;
-                return `
-                <div class="stage-card ${st.cleared ? 'cleared' : isCurrent ? 'current' : ''}">
-                  <div>
-                    <div class="row-between">
-                      <span style="font-size:var(--text-xs);font-weight:700;color:${st.cleared ? 'var(--sage)' : 'var(--accent-deep)'};">
-                        第 ${st.stage} 关 ${st.cleared ? '· 已通关 ✓' : isCurrent ? '· 当前主攻' : ''}
-                      </span>
-                      <span>${st.icon}</span>
-                    </div>
-                    <div style="font-size:var(--text-lg);font-weight:700;margin-top:4px;">${st.name}</div>
-                    <div style="font-size:var(--text-xs);color:var(--ink-secondary);margin-top:2px;">${st.tagline}</div>
-                  </div>
-                  <div class="row-between" style="margin-top:6px;">
-                    <span style="font-size:var(--text-xs);color:var(--ink-muted);">
-                      目标 ≥${st.passScore}分 · 最高 ${st.best || '--'}分
-                    </span>
-                    <button type="button" class="btn btn-outline btn-sm" data-practice-stage="${st.id}" style="min-height:34px;padding:0 11px;font-size:12.5px;">
-                      去练这关
-                    </button>
-                  </div>
-                </div>
-              `;
-              })
-              .join('')}
-          </div>
-        </section>
-
         <!-- Full History Gallery -->
         <section class="stack-md">
           <div class="row-between">
@@ -320,20 +292,20 @@ export function renderProgressView(container, ctx) {
           ${
             filtered.length === 0
               ? `
-            <div class="card" style="text-align:center;padding:34px 18px;">
-              <p style="margin:0 0 14px;color:var(--ink-secondary);">这里还没有记录呢，去拍下第一杯拉花吧！</p>
-              <button type="button" class="btn btn-primary" id="btn-empty-go-capture">📸 去拍第一杯</button>
+            <div class="card" style="text-align:center;padding:28px 18px;">
+              <p style="margin:0;color:var(--ink-secondary);">这个分类下还没有记录哦。</p>
             </div>`
               : `
             <div class="history-grid">
               ${filtered
                 .map((item) => {
                   const pat = getPatternById(item.pattern);
+                  const hasVoiceAudio = Boolean(item.audioDataUrl);
                   return `
                   <button type="button" class="history-card" data-open-id="${item.id}" id="hist-${item.id}">
                     <div class="history-media">
                       <img src="${item.thumbDataUrl || item.imageDataUrl}" alt="${escapeHtml(pat.name)}" />
-                      <span class="history-type-tag">${item.type === 'video' ? '🎥 视频' : '📸 照片'}${item.isSample ? ' · 示例' : ''}</span>
+                      <span class="history-type-tag">${item.type === 'video' ? '🎥 视频' : '📸 照片'}</span>
                       <span class="history-score-tag">${item.metrics.total} 分</span>
                     </div>
                     <div class="history-body">
@@ -345,7 +317,9 @@ export function renderProgressView(container, ctx) {
                         ${escapeHtml(item.coaching?.nextCupFocus || '')}
                       </div>
                       ${
-                        item.voiceTranscript
+                        hasVoiceAudio
+                          ? `<div style="font-size:12px;color:var(--accent-deep);font-weight:600;margin-top:3px;">🎙️ 已录语音心得（${item.voiceDurationSec || 1}秒 · 点开收听）</div>`
+                          : item.voiceTranscript
                           ? `<div style="font-size:12px;color:var(--accent-deep);margin-top:2px;">🎙️ “${escapeHtml(item.voiceTranscript)}”</div>`
                           : ''
                       }
@@ -364,10 +338,12 @@ export function renderProgressView(container, ctx) {
   };
 
   const bindEvents = () => {
-    container.querySelector('#btn-clear-samples-banner')?.addEventListener('click', async () => {
-      await onClearSamples();
-      showToast('示例记录已清空，现在全是你的专属进步档案啦！');
-      renderMain();
+    container.querySelector('#btn-share-weekly')?.addEventListener('click', () => {
+      openShareModal({
+        initialMode: 'weekly',
+        sessions: state.sessions,
+        showToast
+      });
     });
 
     container.querySelector('#select-compare-left')?.addEventListener('change', (e) => {
@@ -392,16 +368,6 @@ export function renderProgressView(container, ctx) {
         filterType = btn.dataset.filter;
         renderMain();
       });
-    });
-
-    container.querySelectorAll('[data-practice-stage]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        onNavigate('capture', { pattern: btn.dataset.practiceStage });
-      });
-    });
-
-    container.querySelector('#btn-empty-go-capture')?.addEventListener('click', () => {
-      onNavigate('capture');
     });
 
     container.querySelectorAll('[data-open-id]').forEach((card) => {

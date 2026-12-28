@@ -3,9 +3,8 @@ import { ICONS } from './components/icons.js';
 import {
   DEFAULT_SETTINGS,
   checkServerHealth,
-  clearSampleSessions,
+  clearAllSessions,
   deleteSession,
-  ensureInitialDemoData,
   loadSessions,
   loadSettings,
   requestPersistentStorage,
@@ -155,8 +154,8 @@ function navigate(tabId, opts = {}) {
       await deleteSession(id);
       state.sessions = await loadSessions();
     },
-    onClearSamples: async () => {
-      await clearSampleSessions();
+    onClearAllSessions: async () => {
+      await clearAllSessions();
       state.sessions = await loadSessions();
     },
     onRefreshSessions: async () => {
@@ -169,7 +168,10 @@ function navigate(tabId, opts = {}) {
   };
 
   if (tabId === 'capture') {
-    cleanupCurrentView = renderCaptureView(viewHost, sharedCtx);
+    cleanupCurrentView = renderCaptureView(viewHost, {
+      ...sharedCtx,
+      pendingDebugSample: opts.debugSample || null
+    });
   } else if (tabId === 'coach') {
     cleanupCurrentView = renderVoiceCoachView(viewHost, { ...sharedCtx, initialPattern: opts.pattern });
   } else if (tabId === 'progress') {
@@ -187,7 +189,8 @@ async function bootstrap() {
   await Promise.all([checkServerHealth(), requestPersistentStorage()]);
   state.settings = await loadSettings();
   applyAppearanceSettings();
-  state.sessions = await ensureInitialDemoData();
+  // Clean fresh start: load real user sessions directly (no pre-seeded demo cups)
+  state.sessions = await loadSessions();
 
   navigate('capture');
 

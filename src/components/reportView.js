@@ -1,7 +1,13 @@
-import { loadImageElement, reanalyzeWithCustomCup, renderAnnotatedOverlay } from '../core/analyzer.js';
-import { getPatternById } from '../core/constants.js';
+import {
+  loadImageElement,
+  reanalyzeWithCustomCup,
+  rebuildCoachingForPattern,
+  renderAnnotatedOverlay
+} from '../core/analyzer.js';
+import { PATTERNS, getPatternById } from '../core/constants.js';
 import { voiceCoach, VoiceMemoRecorder } from '../core/voice.js';
 import { ICONS, escapeHtml, formatDateTime } from './icons.js';
+import { openShareModal } from './shareModal.js';
 
 function barClass(val) {
   if (val >= 82) return 'high';
@@ -55,19 +61,19 @@ function renderVideoCurveSvg(timeline = []) {
 }
 
 /**
- * Renders the full interactive Analysis Report (works for fresh photo/video analysis AND saved history items).
+ * Renders the full interactive Analysis Report (auto-saved immediately on capture, or opened from History).
  */
 export function mountReportView(container, options) {
   const {
     record,
+    allSessions = [],
     videoPlaybackUrl = null,
-    isSaved = false,
+    fromHistory = false,
     avgBaseline = null,
-    onSave,
     onDelete,
     onBack,
-    onPracticeNext,
-    onUpdateVoiceMemo,
+    onUpdateRecord,
+    showToast,
     autoSpeak = false
   } = options;
 
@@ -81,11 +87,28 @@ export function mountReportView(container, options) {
 
   let showOverlay = true;
   let calibrateMode = false;
+  let patternPickerOpen = false;
   let draftCup = geometry?.cup ? { ...geometry.cup } : { cx: 0.5, cy: 0.5, r: 0.36 };
   let stageMode = videoPlaybackUrl ? 'video' : 'cup';
   let isSpeaking = false;
+  let isPlayingMemo = false;
   let activeKeyframeIdx = -1;
+  let memoElapsedSec = 0;
+  let memoTimer = null;
+  let deleteArmed = false;
+  let deleteTimer = null;
   const recorder = new VoiceMemoRecorder();
+
+  const stopTimers = () => {
+    if (memoTimer) {
+      clearInterval(memoTimer);
+      memoTimer = null;
+    }
+    if (deleteTimer) {
+      clearTimeout(deleteTimer);
+      deleteTimer = null;
+    }
+  };
 
   const metricCards = [
     { label: '左右对称', value: metrics.symmetry },
@@ -100,19 +123,69 @@ export function mountReportView(container, options) {
     );
   }
 
+  const patternSourceTag = record.patternSource === 'manual' ? '已手选' : '自动识别';
+
+  const renderVoiceMemoBody = () => {
+    if (recorder.recording) {
+      return `
+        <div class="stack-sm">
+          <button type="button" class="mic-btn recording btn-block" id="btn-report-voice-memo" style="justify-content:center;min-height:52px;">
+            <span style="width:18px;height:18px;display:inline-flex;">${ICONS.mic}</span>
+            <span id="report-mic-label">正在录音 ${memoElapsedSec} 秒 · 点此结束并保存</span>
+          </button>
+        </div>
+      `;
+    }
+
+    if (record.audioDataUrl) {
+      const dur = record.voiceDurationSec || 1;
+      return `
+        <div class="stack-sm">
+          <button type="button" class="voice-play-btn ${isPlayingMemo ? 'playing' : ''}" id="btn-play-voice-memo">
+            <span style="width:20px;height:20px;display:inline-flex;flex-shrink:0;">${isPlayingMemo ? ICONS.volume : ICONS.play}</span>
+            <span id="voice-play-label">${isPlayingMemo ? '正在播放我的语音心得… 点此停止' : `听我录的心得（${dur} 秒）`}</span>
+          </button>
+          ${
+            record.voiceTranscript && record.voiceTranscript !== '（已保存语音备忘）'
+              ? `<p style="margin:2px 0 0;font-size:var(--text-xs);color:var(--ink-secondary);">旧文字备注：“${escapeHtml(record.voiceTranscript)}”</p>`
+              : ''
+          }
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-report-voice-memo" style="flex:1;">
+              <span style="width:15px;height:15px;display:inline-flex;">${ICONS.mic}</span>
+              重新录一段
+            </button>
+            <button type="button" class="btn btn-danger-soft btn-sm" id="btn-clear-voice-memo">
+              删录音
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="stack-sm">
+        ${
+          record.voiceTranscript
+            ? `<p style="margin:0;font-size:var(--text-sm);color:var(--ink-secondary);">“${escapeHtml(record.voiceTranscript)}”</p>`
+            : `<p style="margin:0;font-size:var(--text-sm);color:var(--ink-muted);">不用打字，按一下直接录一句（比如“今天牛奶打得刚好”），下次翻相册随时能听。</p>`
+        }
+        <button type="button" class="mic-btn btn-block" id="btn-report-voice-memo" style="justify-content:center;min-height:48px;">
+          <span style="width:18px;height:18px;display:inline-flex;">${ICONS.mic}</span>
+          <span id="report-mic-label">按一下录语音心得</span>
+        </button>
+      </div>
+    `;
+  };
+
   container.innerHTML = `
     <div class="stack-md" id="report-root">
       <div class="row-between">
         <button type="button" class="btn btn-secondary btn-sm" id="btn-report-back">
-          ← 返回
+          ${fromHistory ? '← 返回成长册' : '← 返回首页'}
         </button>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          ${record.isSample ? `<span class="verdict-tag verdict-good">示例记录</span>` : ''}
-          ${
-            record.engine && record.engine.includes('china-ai')
-              ? `<span class="verdict-tag verdict-great">国内视觉大模型增强</span>`
-              : `<span class="verdict-tag verdict-steady">本地视觉分析</span>`
-          }
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <span class="verdict-tag verdict-great" id="autosave-pill">✓ 已自动记入成长册</span>
           <span style="font-size:var(--text-xs);color:var(--ink-muted);">${formatDateTime(record.createdAt)}</span>
         </div>
       </div>
@@ -138,9 +211,9 @@ export function mountReportView(container, options) {
                   <button type="button" id="seg-mode-video" class="${stageMode === 'video' ? 'active' : ''}">动作视频</button>
                   <button type="button" id="seg-mode-cup" class="${stageMode === 'cup' ? 'active' : ''}">成品划线</button>
                 </div>`
-                  : `<span style="font-size:var(--text-xs);color:var(--ink-muted);font-weight:600;">${pat.icon} 目标：${escapeHtml(pat.name)}</span>`
+                  : ''
               }
-              <div id="overlay-toggle-wrap" style="display:${stageMode === 'cup' ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;">
+              <div id="overlay-toggle-wrap" style="display:${stageMode === 'cup' ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;flex:1;justify-content:space-between;">
                 <div class="segmented">
                   <button type="button" id="seg-overlay-on" class="${showOverlay ? 'active' : ''}">教练划线</button>
                   <button type="button" id="seg-overlay-off" class="${!showOverlay ? 'active' : ''}">看原图</button>
@@ -149,6 +222,28 @@ export function mountReportView(container, options) {
                   ◎ 微调杯口
                 </button>
               </div>
+            </div>
+
+            <!-- Auto-Detected Pattern Bar + 1-Tap Manual Override -->
+            <div class="pattern-bar" id="pattern-detect-bar">
+              <span style="font-size:var(--text-sm);color:var(--ink-secondary);font-weight:600;">
+                图案：<strong style="color:var(--ink-primary);">${pat.icon} ${escapeHtml(pat.name)}</strong>
+                <span style="font-size:var(--text-xs);color:var(--ink-muted);font-weight:500;">（${patternSourceTag}）</span>
+              </span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-pattern-picker" style="min-height:34px;padding:0 12px;font-size:var(--text-xs);">
+                改图案
+              </button>
+            </div>
+
+            <div id="pattern-picker-row" class="chip-row" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-subtle);">
+              ${PATTERNS.map(
+                (p) => `
+                <button type="button" class="choice-chip ${p.id === record.pattern ? 'selected' : ''}" data-override-pattern="${p.id}" style="min-height:36px;padding:4px 12px;font-size:var(--text-xs);">
+                  <span>${p.icon}</span>
+                  <span>${p.shortName}</span>
+                </button>
+              `
+              ).join('')}
             </div>
 
             <!-- Optional 1-finger Cup Alignment Bar -->
@@ -237,7 +332,7 @@ export function mountReportView(container, options) {
                 </p>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-speak-report" style="align-self:flex-start;">
                   <span style="width:18px;height:18px;display:inline-flex;">${ICONS.volume}</span>
-                  <span id="speak-report-label">听教练语音点评</span>
+                  <span id="speak-report-label">听真人教练点评</span>
                 </button>
               </div>
             </div>
@@ -288,48 +383,28 @@ export function mountReportView(container, options) {
               .join('')}
           </div>
 
-          <!-- Voice Memo (No typing!) -->
-          <div class="card stack-sm" style="padding:16px;">
-            <div class="row-between">
-              <strong style="font-size:var(--text-base);">🎙️ 这杯的语音心得（不用打字）</strong>
-              <button type="button" class="mic-btn" id="btn-report-voice-memo" style="min-height:40px;padding:0 14px;font-size:var(--text-xs);">
-                <span style="width:16px;height:16px;display:inline-flex;">${ICONS.mic}</span>
-                <span id="report-mic-label">${record.voiceTranscript || record.audioDataUrl ? '重新说一句' : '点这里说两句'}</span>
-              </button>
-            </div>
-            <div id="report-voice-preview" style="font-size:var(--text-sm);color:var(--ink-secondary);">
-              ${
-                record.voiceTranscript
-                  ? `<p style="margin:4px 0 8px;">“${escapeHtml(record.voiceTranscript)}”</p>`
-                  : `<p style="margin:4px 0;color:var(--ink-muted);">比如记录一下牛奶温度、豆子新鲜度，方便下次对照。</p>`
-              }
-              ${
-                record.audioDataUrl
-                  ? `<audio controls src="${record.audioDataUrl}" style="width:100%;height:38px;margin-top:6px;"></audio>`
-                  : ''
-              }
+          <!-- Pure Offline Voice Memo (Works 100% in China + History Playback!) -->
+          <div class="card stack-sm" style="padding:16px;" id="report-voice-memo-card">
+            <strong style="font-size:var(--text-base);">🎙️ 这杯的语音心得</strong>
+            <div id="report-voice-memo-body">
+              ${renderVoiceMemoBody()}
             </div>
           </div>
 
-          <!-- Bottom Primary Action Row -->
-          <div style="display:flex;gap:12px;flex-wrap:wrap;">
-            ${
-              !isSaved
-                ? `<button type="button" class="btn btn-sage" id="btn-save-session" style="flex:1;min-width:170px;">
-                    <span style="width:20px;height:20px;display:inline-flex;">${ICONS.check}</span>
-                    存入成长记录
-                  </button>`
-                : `<button type="button" class="btn btn-secondary" disabled style="flex:1;min-width:150px;opacity:0.85;">
-                    ✓ 已存入成长记录
-                  </button>`
-            }
-            <button type="button" class="btn btn-outline" id="btn-go-voice-coach" style="flex:1;min-width:160px;">
-              去语音陪练下一杯
+          <!-- Streamlined Bottom Action Bar -->
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-share-cup" style="flex:1;min-width:140px;">
+              <span style="width:19px;height:19px;display:inline-flex;">${ICONS.share}</span>
+              分享这杯
+            </button>
+            <button type="button" class="btn btn-outline" id="btn-report-next-cup" style="flex:1;min-width:130px;">
+              ${fromHistory ? '返回成长册' : '📸 再拍一杯'}
             </button>
             ${
-              isSaved && onDelete
-                ? `<button type="button" class="btn btn-danger-soft btn-sm" id="btn-delete-session" title="删除此记录">
-                    <span style="width:18px;height:18px;display:inline-flex;">${ICONS.trash}</span> 删除
+              onDelete
+                ? `<button type="button" class="btn btn-danger-soft btn-sm" id="btn-delete-session" title="删除这杯记录" style="min-height:50px;padding:0 16px;">
+                    <span style="width:17px;height:17px;display:inline-flex;">${ICONS.trash}</span>
+                    <span id="delete-btn-label">删除</span>
                   </button>`
                 : ''
             }
@@ -399,6 +474,35 @@ export function mountReportView(container, options) {
     drawCup();
   });
 
+  // 1-Tap Manual Pattern Override
+  const btnTogglePat = container.querySelector('#btn-toggle-pattern-picker');
+  const patPickerRow = container.querySelector('#pattern-picker-row');
+  btnTogglePat?.addEventListener('click', () => {
+    patternPickerOpen = !patternPickerOpen;
+    if (patPickerRow) patPickerRow.style.display = patternPickerOpen ? 'flex' : 'none';
+    btnTogglePat.textContent = patternPickerOpen ? '收起' : '改图案';
+  });
+
+  container.querySelectorAll('[data-override-pattern]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextPat = btn.dataset.overridePattern;
+      if (!nextPat || nextPat === record.pattern) {
+        patternPickerOpen = false;
+        if (patPickerRow) patPickerRow.style.display = 'none';
+        if (btnTogglePat) btnTogglePat.textContent = '改图案';
+        return;
+      }
+      stopTimers();
+      voiceCoach.stop();
+      record.pattern = nextPat;
+      record.patternSource = 'manual';
+      record.coaching = rebuildCoachingForPattern(record, nextPat);
+      await onUpdateRecord?.(record);
+      showToast?.(`已改为「${getPatternById(nextPat).name}」，点评已同步更新`);
+      mountReportView(container, { ...options, record, autoSpeak: false });
+    });
+  });
+
   // Manual 1-finger Cup Circle Calibrator
   const btnCalibrate = container.querySelector('#btn-toggle-calibrate');
   const calSlider = container.querySelector('#cal-radius-slider');
@@ -455,11 +559,18 @@ export function mountReportView(container, options) {
   });
 
   container.querySelector('#btn-apply-calibrate')?.addEventListener('click', async () => {
+    stopTimers();
+    voiceCoach.stop();
+    const patternOpt = record.patternSource === 'manual' ? record.pattern : 'auto';
     const updated = await reanalyzeWithCustomCup(record.imageDataUrl, draftCup, {
-      pattern: record.pattern,
-      foamFeel: record.foamFeel
+      pattern: patternOpt,
+      foamFeel: record.foamFeel || 'unknown'
     });
     record.geometry = updated.geometry;
+    if (record.patternSource !== 'manual') {
+      record.pattern = updated.pattern;
+      record.detectedPattern = updated.detectedPattern;
+    }
     if (record.type === 'video' && record.metrics.stability != null) {
       record.metrics = {
         ...updated.metrics,
@@ -471,9 +582,8 @@ export function mountReportView(container, options) {
       record.metrics = updated.metrics;
     }
     record.coaching = updated.coaching;
-    if (isSaved) {
-      onUpdateVoiceMemo?.(record);
-    }
+    await onUpdateRecord?.(record);
+    showToast?.('已按新杯口重算并自动更新保存');
     mountReportView(container, { ...options, record, autoSpeak: false });
   });
 
@@ -501,9 +611,17 @@ export function mountReportView(container, options) {
   // Voice readout button (plays studio-recorded human MP3 clip queue!)
   const btnSpeak = container.querySelector('#btn-speak-report');
   const speakLabel = container.querySelector('#speak-report-label');
-  if (speakLabel) speakLabel.textContent = '听真人教练点评';
+
+  const syncMemoUI = () => {
+    const body = container.querySelector('#report-voice-memo-body');
+    if (!body) return;
+    body.innerHTML = renderVoiceMemoBody();
+    bindVoiceMemoEvents();
+  };
 
   const playReportAudio = () => {
+    isPlayingMemo = false;
+    syncMemoUI();
     const clips = Array.isArray(coaching.audioClips) && coaching.audioClips.length > 0 ? coaching.audioClips : null;
     const opts = {
       fallbackText: coaching.speechScript,
@@ -523,7 +641,7 @@ export function mountReportView(container, options) {
     }
   };
 
-  const triggerSpeak = () => {
+  btnSpeak?.addEventListener('click', () => {
     voiceCoach.unlockAudio();
     if (isSpeaking) {
       voiceCoach.stop();
@@ -532,75 +650,140 @@ export function mountReportView(container, options) {
       return;
     }
     playReportAudio();
-  };
-  btnSpeak?.addEventListener('click', triggerSpeak);
+  });
+
   if (autoSpeak) {
     setTimeout(() => {
       playReportAudio();
     }, 300);
   }
 
-  // Inline voice memo recording
-  const btnMic = container.querySelector('#btn-report-voice-memo');
-  const micLabel = container.querySelector('#report-mic-label');
-  const voicePreview = container.querySelector('#report-voice-preview');
-  btnMic?.addEventListener('click', async () => {
-    if (recorder.recording) {
-      const res = await recorder.stop();
-      btnMic.classList.remove('recording');
-      if (micLabel) micLabel.textContent = '重新说一句';
-      record.voiceTranscript = res.transcript || record.voiceTranscript || '（已保存语音备忘）';
-      if (res.audioDataUrl) record.audioDataUrl = res.audioDataUrl;
-      if (voicePreview) {
-        voicePreview.innerHTML = `
-          <p style="margin:4px 0 8px;">“${escapeHtml(record.voiceTranscript)}”</p>
-          ${record.audioDataUrl ? `<audio controls src="${record.audioDataUrl}" style="width:100%;height:38px;margin-top:6px;"></audio>` : ''}
-        `;
+  // Offline Local Voice Memo Recorder + Reliable Blob-URL Playback
+  const bindVoiceMemoEvents = () => {
+    const btnPlay = container.querySelector('#btn-play-voice-memo');
+    btnPlay?.addEventListener('click', () => {
+      voiceCoach.unlockAudio();
+      if (isPlayingMemo) {
+        voiceCoach.stop();
+        isPlayingMemo = false;
+        syncMemoUI();
+        return;
       }
-      onUpdateVoiceMemo?.(record);
-    } else {
-      voiceCoach.stop();
-      const ok = await recorder.start({
-        onTranscript: (text) => {
-          if (voicePreview) {
-            voicePreview.innerHTML = `<p style="margin:4px 0;color:var(--accent-deep);font-weight:600;">正在听写：${escapeHtml(text || '请说话…')}</p>`;
-          }
+      isSpeaking = false;
+      if (speakLabel) speakLabel.textContent = '听真人教练点评';
+      voiceCoach.playStoredAudio(record.audioDataUrl, {
+        onStart: () => {
+          isPlayingMemo = true;
+          syncMemoUI();
         },
-        onStatus: () => {
-          btnMic.classList.add('recording');
-          if (micLabel) micLabel.textContent = '说完点此结束';
+        onEnd: () => {
+          isPlayingMemo = false;
+          syncMemoUI();
         },
         onError: (msg) => {
-          if (voicePreview) {
-            voicePreview.innerHTML = `<p style="margin:4px 0;color:var(--warn);">${escapeHtml(msg)}</p>`;
-          }
+          isPlayingMemo = false;
+          showToast?.(msg);
+          syncMemoUI();
         }
       });
-      if (!ok) btnMic.classList.remove('recording');
-    }
-  });
+    });
 
-  // Back, Save, Delete, Next Practice
-  container.querySelector('#btn-report-back')?.addEventListener('click', () => {
+    const btnClear = container.querySelector('#btn-clear-voice-memo');
+    btnClear?.addEventListener('click', async () => {
+      if (isPlayingMemo) voiceCoach.stop();
+      isPlayingMemo = false;
+      record.audioDataUrl = null;
+      record.audioMime = null;
+      record.voiceDurationSec = 0;
+      await onUpdateRecord?.(record);
+      showToast?.('已删除这条语音心得');
+      syncMemoUI();
+    });
+
+    const btnMic = container.querySelector('#btn-report-voice-memo');
+    btnMic?.addEventListener('click', async () => {
+      if (recorder.recording) {
+        if (memoTimer) {
+          clearInterval(memoTimer);
+          memoTimer = null;
+        }
+        const res = await recorder.stop();
+        if (res.audioDataUrl) {
+          record.audioDataUrl = res.audioDataUrl;
+          record.audioMime = res.audioMime;
+          record.voiceDurationSec = res.durationSec;
+          await onUpdateRecord?.(record);
+          showToast?.(`已录好 ${res.durationSec} 秒语音心得，随时可在相册里回放`);
+        } else {
+          showToast?.('录音时间太短或未拾取到声音，请靠近手机再试一次');
+        }
+        syncMemoUI();
+      } else {
+        voiceCoach.stop();
+        isSpeaking = false;
+        isPlayingMemo = false;
+        if (speakLabel) speakLabel.textContent = '听真人教练点评';
+
+        memoElapsedSec = 0;
+        const ok = await recorder.start({
+          onStatus: () => {
+            memoElapsedSec = 0;
+            syncMemoUI();
+            memoTimer = setInterval(() => {
+              memoElapsedSec++;
+              const lbl = container.querySelector('#report-mic-label');
+              if (lbl) lbl.textContent = `正在录音 ${memoElapsedSec} 秒 · 点此结束并保存`;
+            }, 1000);
+          },
+          onError: (msg) => {
+            showToast?.(msg);
+          }
+        });
+        if (!ok) syncMemoUI();
+      }
+    });
+  };
+
+  bindVoiceMemoEvents();
+
+  // Bottom Actions: Back, Share, Next Cup, Delete (2-tap safe confirm)
+  const leaveView = () => {
+    stopTimers();
+    if (recorder.recording) recorder.stop().catch(() => {});
     voiceCoach.stop();
     onBack?.();
+  };
+
+  container.querySelector('#btn-report-back')?.addEventListener('click', leaveView);
+  container.querySelector('#btn-report-next-cup')?.addEventListener('click', leaveView);
+
+  container.querySelector('#btn-share-cup')?.addEventListener('click', () => {
+    openShareModal({
+      initialMode: 'cup',
+      record,
+      sessions: allSessions,
+      showToast
+    });
   });
 
-  const btnSave = container.querySelector('#btn-save-session');
-  btnSave?.addEventListener('click', async () => {
-    btnSave.disabled = true;
-    btnSave.textContent = '正在保存…';
-    await onSave?.(record);
-    btnSave.textContent = '✓ 已存入成长记录';
-    btnSave.className = 'btn btn-secondary';
-  });
-
-  container.querySelector('#btn-go-voice-coach')?.addEventListener('click', () => {
-    voiceCoach.stop();
-    onPracticeNext?.(record.pattern);
-  });
-
-  container.querySelector('#btn-delete-session')?.addEventListener('click', () => {
+  const btnDelete = container.querySelector('#btn-delete-session');
+  const deleteLabel = container.querySelector('#delete-btn-label');
+  btnDelete?.addEventListener('click', () => {
+    if (!deleteArmed) {
+      deleteArmed = true;
+      if (deleteLabel) deleteLabel.textContent = '确认删除？';
+      btnDelete.style.background = 'var(--danger)';
+      btnDelete.style.color = '#fff';
+      deleteTimer = setTimeout(() => {
+        deleteArmed = false;
+        if (deleteLabel) deleteLabel.textContent = '删除';
+        btnDelete.style.background = '';
+        btnDelete.style.color = '';
+      }, 4000);
+      return;
+    }
+    stopTimers();
+    if (recorder.recording) recorder.stop().catch(() => {});
     voiceCoach.stop();
     onDelete?.(record.id);
   });

@@ -246,6 +246,13 @@ export async function clearSampleSessions() {
   await idbPut(STORE_META, { key: 'samplesDismissed', value: true });
 }
 
+export async function clearAllSessions() {
+  const all = await loadSessions();
+  for (const s of all) {
+    await deleteSession(s.id);
+  }
+}
+
 /**
  * On very first launch, seed 3 real-analyzed sample cups spanning the past 6 days
  * so the user can immediately experience trends, before/after comparison, and overlays.

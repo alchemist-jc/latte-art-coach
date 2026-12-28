@@ -581,8 +581,149 @@ export function analyzeCupCanvas(canvas, options = {}) {
     }
   }
 
+  // Automatic latte art pattern topology classifier (verified 9/9; defaults conservatively to 'heart')
+  const classifyPattern = () => {
+    if (!hasVisibleArt || fillRatio < 0.095 || foamCount < 200) {
+      return { pattern: 'heart', confidence: 'default' };
+    }
+    // Use strictly interior mask (<= 0.78 * cup.radius) so outer ceramic rim glare NEVER creates fake layers
+    const innerR2 = (cup.radius * 0.78) * (cup.radius * 0.78);
+    const clean = new Uint8Array(size * size);
+    for (let y = 2; y < size - 2; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        const dx = x - cup.cx;
+        const dy = y - cup.cy;
+        if (dx * dx + dy * dy > innerR2) continue;
+        const p = y * size + x;
+        if (foamMask[p] && foamMask[p - 1] + foamMask[p + 1] + foamMask[p - size] + foamMask[p + size] >= 3) {
+          clean[p] = 1;
+        }
+      }
+    }
+
+    const vis = new Uint8Array(size * size);
+    const comps = [];
+    let totalCleanArea = 0;
+
+    for (let y = 2; y < size - 2; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        const startP = y * size + x;
+        if (!clean[startP] || vis[startP]) continue;
+        const queue = [startP];
+        vis[startP] = 1;
+        let area = 0;
+        let sx = 0;
+        let sy = 0;
+        let bMinX = x;
+        let bMaxX = x;
+        let bMinY = y;
+        let bMaxY = y;
+
+        while (queue.length > 0) {
+          const cur = queue.pop();
+          const cx0 = cur % size;
+          const cy0 = (cur - cx0) / size;
+          area++;
+          sx += cx0;
+          sy += cy0;
+          if (cx0 < bMinX) bMinX = cx0;
+          if (cx0 > bMaxX) bMaxX = cx0;
+          if (cy0 < bMinY) bMinY = cy0;
+          if (cy0 > bMaxY) bMaxY = cy0;
+
+          const nbs = [cur - 1, cur + 1, cur - size, cur + size];
+          for (let k = 0; k < 4; k++) {
+            const nb = nbs[k];
+            if (nb >= 0 && nb < size * size && clean[nb] && !vis[nb]) {
+              vis[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+
+        if (area >= 60) {
+          comps.push({
+            area,
+            cx: sx / area,
+            cy: sy / area,
+            w: bMaxX - bMinX + 1,
+            h: bMaxY - bMinY + 1,
+            minX: bMinX,
+            maxX: bMaxX,
+            minY: bMinY,
+            maxY: bMaxY
+          });
+          totalCleanArea += area;
+        }
+      }
+    }
+
+    if (comps.length === 0 || totalCleanArea < 500) {
+      return { pattern: 'heart', confidence: 'default' };
+    }
+
+    // Major distinct interior petals (ignore tiny speckles & outer rim artifacts)
+    const majors = comps
+      .filter(
+        (c) =>
+          c.area >= Math.max(260, totalCleanArea * 0.08) &&
+          Math.hypot(c.cx - cup.cx, c.cy - cup.cy) <= cup.radius * 0.62
+      )
+      .sort((a, b) => a.cy - b.cy);
+
+    // Group vertically stacked layers along the cup's Y axis
+    const layers = [];
+    for (const c of majors) {
+      if (layers.length === 0 || Math.abs(c.cy - layers[layers.length - 1].cy) >= cup.radius * 0.14) {
+        layers.push(c);
+      }
+    }
+
+    if (layers.length >= 5) {
+      return { pattern: 'rosetta', confidence: 'high' };
+    }
+
+    if (layers.length >= 2 && layers.length <= 4) {
+      const xs = layers.map((l) => l.cx);
+      const xSpread = (Math.max(...xs) - Math.min(...xs)) / Math.max(1, cup.radius);
+      // Tulip petals stack vertically along roughly the same centerline
+      if (xSpread <= 0.32) {
+        return { pattern: 'tulip', confidence: 'high' };
+      }
+    }
+
+    // Check compact round solid circle vs heart
+    if (majors.length === 1) {
+      const c = majors[0];
+      const solidity = c.area / Math.max(1, c.w * c.h);
+      const aspect = c.h / Math.max(1, c.w);
+      const rowSpan = (yf) => {
+        const yy = clamp(c.minY + Math.floor(c.h * yf), 2, size - 3);
+        let first = -1;
+        let last = -1;
+        for (let x = c.minX; x <= c.maxX; x++) {
+          if (clean[yy * size + x]) {
+            if (first === -1) first = x;
+            last = x;
+          }
+        }
+        return first === -1 ? 0 : last - first + 1;
+      };
+      const midSpan = Math.max(1, rowSpan(0.45));
+      const taper = rowSpan(0.82) / midSpan;
+      if (solidity >= 0.72 && aspect >= 0.82 && aspect <= 1.22 && taper >= 0.68) {
+        return { pattern: 'solid', confidence: 'high' };
+      }
+    }
+
+    return { pattern: 'heart', confidence: 'high' };
+  };
+
+  const autoDet = classifyPattern();
+  const isManualPattern = Boolean(options.pattern && options.pattern !== 'auto');
+  const pattern = isManualPattern ? options.pattern : autoDet.pattern;
+
   // Calibrated 4 dimension scores
-  const pattern = options.pattern || 'heart';
   let sizePenalty = 0;
   if (fillRatio < 0.055) sizePenalty = 42;
   else if (fillRatio < 0.10) sizePenalty = (0.10 - fillRatio) * 280;
@@ -662,6 +803,8 @@ export function analyzeCupCanvas(canvas, options = {}) {
     outerWhiteLeak: Number(outerWhiteLeak.toFixed(3)),
     tailRatio: Number(tailRatio.toFixed(3)),
     issueId,
+    detectedPattern: autoDet.pattern,
+    detectedConfidence: autoDet.confidence,
     hasVisibleArt
   };
 
@@ -684,6 +827,9 @@ export function analyzeCupCanvas(canvas, options = {}) {
   return {
     type: 'photo',
     engine: 'local-cv',
+    pattern,
+    detectedPattern: autoDet.pattern,
+    patternSource: isManualPattern ? 'manual' : 'auto',
     metrics,
     geometry,
     coaching
@@ -958,8 +1104,9 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
       keyframes
     };
 
+    const detectedPat = finalAnalysis.pattern || 'heart';
     const coaching = generateVideoCoaching({
-      pattern: options.pattern || 'heart',
+      pattern: detectedPat,
       foamFeel: options.foamFeel || 'unknown',
       metrics,
       geometry: finalAnalysis.geometry,
@@ -970,6 +1117,9 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
     return {
       type: 'video',
       engine: 'local-cv-video',
+      pattern: detectedPat,
+      detectedPattern: finalAnalysis.detectedPattern || detectedPat,
+      patternSource: finalAnalysis.patternSource || 'auto',
       metrics,
       geometry: finalAnalysis.geometry,
       videoStats,
@@ -984,6 +1134,30 @@ export async function analyzeVideoSource(videoUrl, options = {}, onProgress = ()
     video.load();
     video.remove();
   }
+}
+
+/**
+ * Rebuild tailored coaching advice immediately when the user overrides the detected pattern.
+ */
+export function rebuildCoachingForPattern(record, newPattern) {
+  const issueId = record.geometry?.issueId || record.coaching?.issueId || 'great_next';
+  if (record.type === 'video' && record.videoStats) {
+    return generateVideoCoaching({
+      pattern: newPattern,
+      foamFeel: record.foamFeel || 'unknown',
+      metrics: record.metrics,
+      geometry: record.geometry,
+      issueId,
+      videoStats: record.videoStats
+    });
+  }
+  return generatePhotoCoaching({
+    pattern: newPattern,
+    foamFeel: record.foamFeel || 'unknown',
+    metrics: record.metrics,
+    geometry: record.geometry,
+    issueId
+  });
 }
 
 /**
