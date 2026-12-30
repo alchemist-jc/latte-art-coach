@@ -1273,9 +1273,11 @@ function detectMacroBubblesAndRoughness(
   cremaMedian,
   p92,
   foamThreshold,
-  obliqRatio
+  obliqRatio,
+  srcMinDim = 640
 ) {
-  const texScaleComp = 1 + (1 - obliqRatio) * 0.12;
+  const resComp = clamp(256 / Math.max(120, srcMinDim || 640), 1.0, 1.32);
+  const texScaleComp = (1 + (1 - obliqRatio) * 0.12) * resComp;
   const foamInteriorLums = [];
   let foamPitHits = 0;
   let foamInteriorTotal = 0;
@@ -1373,9 +1375,9 @@ function detectMacroBubblesAndRoughness(
     }
   }
 
-  // 3) Optical macro-bubble crater detector in open crema (r <= 0.84 innerR, zero overlap with majorFoam!)
+  // 3) Optical macro-bubble crater detector in open crema (r <= 0.88 innerR, zero overlap with majorFoam!)
   const bubbleCandidates = [];
-  const maxBubR2 = (innerR * 0.84) * (innerR * 0.84);
+  const maxBubR2 = (innerR * 0.88) * (innerR * 0.88);
 
   for (let y = 12; y < size - 12; y += 2) {
     const dy = y - half;
@@ -1418,7 +1420,37 @@ function detectMacroBubblesAndRoughness(
           varSum += d * d;
         }
         const outStd = Math.sqrt(varSum / 8);
-        if (outStd > 26) continue;
+        let effOutMean = outMean;
+        let effOutMin = outMin;
+        let isClusteredCrema = false;
+        if (outStd > 26) {
+          // In densely bubbly crema, 1-2 of the 8 outer ring samples may dip into a neighboring dark bubble!
+          // Check the upper 6 ring pixels: if they sit uniformly on crema (NOT a bright petal halo), allow clustered domes/pits!
+          const sOut = [...outVals].sort((a, b) => a - b);
+          let uSum = 0;
+          for (let k = 2; k < 8; k++) uSum += sOut[k];
+          const uMean = uSum / 6;
+          let uVar = 0;
+          for (let k = 2; k < 8; k++) {
+            const d = sOut[k] - uMean;
+            uVar += d * d;
+          }
+          const uStd = Math.sqrt(uVar / 6);
+          if (uStd > 21 || sOut[7] - sOut[2] > 50) continue;
+          let touchesFoam = false;
+          for (let k = 0; k < 8; k++) {
+            const ox = Math.round(x + dirs8[k][0] * outerRad);
+            const oy = Math.round(y + dirs8[k][1] * outerRad);
+            if (foamMask[oy * size + ox]) {
+              touchesFoam = true;
+              break;
+            }
+          }
+          if (touchesFoam) continue;
+          effOutMean = uMean;
+          effOutMin = sOut[2];
+          isClusteredCrema = true;
+        }
 
         // Scan interior disk of radius rad (reject if ANY majorFoam petal overlaps inside!)
         let minIn = 255;
@@ -1446,8 +1478,8 @@ function detectMacroBubblesAndRoughness(
             totalIn++;
             if (lv < minIn) minIn = lv;
             if (lv > maxIn) maxIn = lv;
-            if ((outMean - lv) * texScaleComp >= 24) darkPx++;
-            if (lv - outMean >= 20) brightPx++;
+            if ((effOutMean - lv) * texScaleComp >= 24) darkPx++;
+            if ((lv - effOutMean) * resComp >= 20) brightPx++;
           }
           if (patIn > 0) break;
         }
@@ -1455,31 +1487,36 @@ function detectMacroBubblesAndRoughness(
 
         const darkFrac = darkPx / totalIn;
         const brightFrac = brightPx / totalIn;
-        const meanDrop = (outMean - sumIn / totalIn) * texScaleComp;
+        const meanDrop = (effOutMean - sumIn / totalIn) * texScaleComp;
 
         // Type A: Glossy coffee bubble dome = compact specular glint (<= 34% area) + deep dark crescent shadow!
+        const glintMin = isClusteredCrema ? 24 : 22;
+        const shadowMin = isClusteredCrema ? 32 : 30;
         if (
-          maxIn >= outMean + 22 &&
+          (maxIn - effOutMean) * resComp >= glintMin &&
           brightFrac > 0 &&
           brightFrac <= 0.34 &&
-          (outMin - minIn) * texScaleComp >= 30 &&
+          (effOutMin - minIn) * texScaleComp >= shadowMin &&
           darkFrac >= 0.14
         ) {
-          const sc = (outMean - minIn) * texScaleComp + (maxIn - outMean) * 0.65;
+          const sc = (effOutMean - minIn) * texScaleComp + (maxIn - effOutMean) * resComp * 0.65;
           if (sc > bestStrength) {
             bestStrength = sc;
             bestRad = rad;
           }
         }
 
-        // Type B: Compact dark pit crater in uniform crema (all >= 7/8 outer ring brighter than center)
-        if (rad <= 6.5 && (outMin - minIn) * texScaleComp >= 32 && meanDrop >= 25 && darkFrac >= 0.34) {
+        // Type B: Compact dark pit crater in crema (>= 7/8 uniform crema OR >= 6/8 in densely clustered frothy crema)
+        const minDirDark = isClusteredCrema ? 6 : 7;
+        const pitDropMin = isClusteredCrema ? 35 : 32;
+        const pitMeanMin = isClusteredCrema ? 28 : 25;
+        if (rad <= 6.5 && (effOutMin - minIn) * texScaleComp >= pitDropMin && meanDrop >= pitMeanMin && darkFrac >= 0.34) {
           let dirDark = 0;
           for (let k = 0; k < 8; k++) {
             if ((outVals[k] - rawLums[p]) * texScaleComp >= 24) dirDark++;
           }
-          if (dirDark >= 7) {
-            const sc = meanDrop * 1.45 + (outMin - minIn) * texScaleComp * 0.6;
+          if (dirDark >= minDirDark) {
+            const sc = meanDrop * 1.45 + (effOutMin - minIn) * texScaleComp * 0.6;
             if (sc > bestStrength) {
               bestStrength = sc;
               bestRad = rad;
@@ -1490,6 +1527,54 @@ function detectMacroBubblesAndRoughness(
 
       if (bestStrength >= 108) {
         bubbleCandidates.push({ x, y, r: bestRad, strength: bestStrength });
+      }
+    }
+  }
+
+  // 3b) Type C: Distinct coarse bubble craters & glossy gray domes strictly enclosed INSIDE solid white foam petals
+  // Requires BOTH outerRad AND innerRing to sit 100% on white foamMask -> ZERO false hits on silky petals/creases!
+  for (let y = 12; y < size - 12; y += 2) {
+    const dy = y - half;
+    for (let x = 12; x < size - 12; x += 2) {
+      const dx = x - half;
+      if (dx * dx + dy * dy > maxBubR2) continue;
+      const p = y * size + x;
+      if (!insideMask[p] || !majorFoam[p]) continue;
+      if (rawLums[p] > foamThreshold - 12) continue;
+
+      for (const rad of [3.5, 5.5, 7.5]) {
+        const outerRad = rad + 2.5;
+        const innerRing = rad + 1.2;
+        let outSum = 0;
+        let outMin = 255;
+        let allFoam = true;
+        for (let k = 0; k < 8; k++) {
+          const ox = Math.round(x + dirs8[k][0] * outerRad);
+          const oy = Math.round(y + dirs8[k][1] * outerRad);
+          const ix = Math.round(x + dirs8[k][0] * innerRing);
+          const iy = Math.round(y + dirs8[k][1] * innerRing);
+          if (ox < 2 || ox >= size - 2 || oy < 2 || oy >= size - 2) {
+            allFoam = false;
+            break;
+          }
+          const op = oy * size + ox;
+          const ip = iy * size + ix;
+          if (!foamMask[op] || !foamMask[ip]) {
+            allFoam = false;
+            break;
+          }
+          const ov = rawLums[op];
+          outSum += ov;
+          if (ov < outMin) outMin = ov;
+        }
+        if (!allFoam) continue;
+        const outMean = outSum / 8;
+        const drop = (outMin - rawLums[p]) * texScaleComp;
+        const meanDrop = (outMean - rawLums[p]) * texScaleComp;
+        if (drop >= 24 && meanDrop >= 32) {
+          bubbleCandidates.push({ x, y, r: rad, strength: 108 + drop });
+          break;
+        }
       }
     }
   }
@@ -1638,11 +1723,11 @@ function detectDraggedTailCorridor(
         flankWhiteFrac < 0.26 &&
         widthNorm <= 0.24;
 
-      // High-purity detached milk drip bead strictly inside the coffee meniscus (yf <= 0.855, NOT rim glare!)
+      // High-purity detached milk drip bead strictly inside the outer coffee meniscus (yf ∈ [0.82, 0.88], NOT rim glare or clean heart tip!)
       const isPureBead =
         isTailRow &&
-        yf >= 0.78 &&
-        yf <= 0.855 &&
+        yf >= 0.82 &&
+        yf <= 0.88 &&
         corrMaxLum >= Math.max(198, foamThreshold - 4) &&
         widthNorm <= 0.16;
 
@@ -1654,38 +1739,39 @@ function detectDraggedTailCorridor(
       }
     }
 
-    // TRUE detached drip dot: MUST have a genuine DARK CREMA gap (hasWhite === false) in the center corridor
-    // followed by a crisp white milk bead starting inside the coffee meniscus (yf ∈ [0.78, 0.855])!
+    // TRUE detached drip dot: MUST have a genuine >= 2-row (0.04 R) contiguous DARK CREMA gap
+    // immediately preceding a crisp white milk bead near the outer rim (yf ∈ [0.82, 0.88])!
     let hasDripDot = false;
     let seenPatternWhite = false;
-    let seenTrueCremaGap = false;
+    let gapRows = 0;
     for (let i = 0; i < rowData.length; i++) {
-      if (rowData[i].hasWhite && rowData[i].yf <= 0.76) seenPatternWhite = true;
-      if (seenPatternWhite && !rowData[i].hasWhite && rowData[i].yf >= 0.64 && rowData[i].yf <= 0.80) {
-        seenTrueCremaGap = true;
-      }
-      if (seenTrueCremaGap && rowData[i].pureBead) {
+      if (rowData[i].hasWhite && !rowData[i].pureBead) {
+        if (rowData[i].yf <= 0.80) seenPatternWhite = true;
+        gapRows = 0;
+      } else if (seenPatternWhite && !rowData[i].hasWhite && rowData[i].yf >= 0.64 && rowData[i].yf <= 0.86) {
+        gapRows++;
+      } else if (gapRows >= 2 && rowData[i].pureBead) {
         hasDripDot = true;
         break;
       }
     }
 
-    const lowShiftAllowance = dirSign > 0 ? Math.max(0, offDownPattern - 0.08) * 0.24 : 0;
+    const lowShiftAllowance = dirSign > 0 ? Math.max(0, offDownPattern - 0.06) * 0.30 : 0;
     const effReach = furthestNorm - lowShiftAllowance;
     const outerFrac = outerRows > 0 ? outerTailRows / outerRows : 0;
 
     let severity = 0;
-    // Require sustained protruding narrow tail reaching >= 0.835 R OR genuine dark-crema-separated white milk drip dot!
+    // Require sustained protruding narrow tail reaching >= 0.862 R OR genuine dark-crema-separated white milk drip dot!
     const totalTailRows = rowData.filter((r) => r.hit && r.yf >= 0.68).length;
-    if (hasDripDot && furthestNorm >= 0.80) {
+    if (hasDripDot && furthestNorm >= 0.82) {
       const reachScore = clamp((effReach - 0.76) / 0.13, 0, 1);
       severity = clamp(0.50 + reachScore * 0.36 + outerFrac * 0.22, 0, 1);
-    } else if (effReach >= 0.835 && outerTailRows >= 3 && totalTailRows >= 4) {
-      const reachScore = clamp((effReach - 0.77) / 0.12, 0, 1);
+    } else if (effReach >= 0.862 && outerTailRows >= 3 && totalTailRows >= 4) {
+      const reachScore = clamp((effReach - 0.78) / 0.12, 0, 1);
       const narrowBoost = narrowTailRows >= 4 ? 0.18 : 0;
       severity = clamp(reachScore * 0.56 + outerFrac * 0.34 + narrowBoost, 0, 1);
-    } else if (effReach >= 0.855 && outerTailRows >= 2 && narrowTailRows >= 3) {
-      const reachScore = clamp((effReach - 0.78) / 0.12, 0, 1);
+    } else if (effReach >= 0.872 && outerTailRows >= 2 && narrowTailRows >= 3) {
+      const reachScore = clamp((effReach - 0.79) / 0.12, 0, 1);
       severity = clamp(reachScore * 0.52 + outerFrac * 0.30, 0, 0.85);
     }
 
@@ -1845,7 +1931,8 @@ function extractSpineAlignedFeatures(
   cremaMedian,
   foamThreshold,
   lumGap,
-  obliqRatio = 1.0
+  obliqRatio = 1.0,
+  axisAlignedX = null
 ) {
   const R = rectRadius;
   const vis = new Uint8Array(size * size);
@@ -2019,8 +2106,16 @@ function extractSpineAlignedFeatures(
   let wiggleMaskIoU = 0.5;
   let widthBalanceSym = 0.5;
 
-  for (let shift = -2; shift <= 2; shift++) {
-    const cxTest = bodyCx + shift;
+  const cxCandidates = [];
+  for (let shift = -2; shift <= 2; shift++) cxCandidates.push(bodyCx + shift);
+  if (axisAlignedX != null && Number.isFinite(axisAlignedX) && Math.abs(axisAlignedX - bodyCx) <= 10) {
+    for (let shift = -2; shift <= 2; shift++) {
+      const candX = axisAlignedX + shift;
+      if (!cxCandidates.some((v) => Math.abs(v - candX) < 0.6)) cxCandidates.push(candX);
+    }
+  }
+
+  for (const cxTest of cxCandidates) {
     let symDiff = 0;
     let symTot = 0;
     for (let y = trimMinY; y <= trimMaxY; y++) {
@@ -2401,7 +2496,11 @@ function classifyPatternV2(feat, fillRatio, hasVisibleArt, extra = {}) {
     };
   }
 
-  if ((extra.foamRoughness >= 13.5 || extra.haloRatio >= 0.36) && feat.topCleftDepth < 0.075 && feat.vertStripeEnergy < 0.11) {
+  if (
+    (extra.foamRoughness >= 14.8 && fillRatio >= 0.30 && (extra.edgeSharpness ?? 1) <= 0.42) ||
+    (extra.foamRoughness >= 13.5 && feat.stackedCompCount <= 1 && feat.meanValleyDepthNorm < 0.62 && feat.vertStripeEnergy < 0.095) ||
+    (extra.haloRatio >= 0.36 && feat.topCleftDepth < 0.075 && feat.vertStripeEnergy < 0.11 && feat.pairedCoarseMin <= 1 && feat.meanInnerCoarse < 1.85)
+  ) {
     return {
       pattern: 'solid',
       confidence: 'high',
@@ -2450,6 +2549,17 @@ function classifyPatternV2(feat, fillRatio, hasVisibleArt, extra = {}) {
   }
 
   if (feat.medInnerRunFrac >= 0.42) sRosetta -= 3.2;
+  // Coarse bubbles punching holes in a stacked tulip create fake high-frequency peaks; damp rosetta noise ONLY on layered tulips (NOT hearts!)
+  if (
+    (extra.macroBubbleCount || 0) >= 3 &&
+    feat.stackedCompCount >= 2 &&
+    feat.topCleftDepth < 0.05 &&
+    feat.medInnerRunFrac < 0.42 &&
+    feat.vertStripeEnergy < 0.18
+  ) {
+    sRosetta -= 2.6;
+    sTulip += 1.2;
+  }
 
   // --- 2. TULIP: 2-4 stacked plump petals (bridged OR separate), broken inner run, narrower top bud ---
   if (feat.medInnerRunFrac <= 0.36 && feat.meanInnerCoarse >= 2.1) sTulip += 3.6;
@@ -2498,7 +2608,7 @@ function classifyPatternV2(feat, fillRatio, hasVisibleArt, extra = {}) {
   // Reject unformed blobs that have neither a clear symmetric cleft nor a sharp bottom point!
   if (feat.topCleftDepth < 0.065 && feat.tipTaperRatio > 0.42) sHeart -= 3.2;
 
-  // --- 4. SOLID (Monk's Head OR Unformed Beginner Blob / Failed Smear) ---
+  // --- 4. SOLID (Monk's Head OR Unformed Beginner Blob / Dry Stiff Clump / Failed Smear) ---
   const isRoundMonk =
     feat.solidity >= 0.66 &&
     feat.mainCircularity >= 0.68 &&
@@ -2508,6 +2618,19 @@ function classifyPatternV2(feat, fillRatio, hasVisibleArt, extra = {}) {
     feat.tipTaperRatio >= 0.55 &&
     feat.pairedCoarseMin <= 1;
   if (isRoundMonk) sSolid += 8.0;
+
+  // Lumpy 3D dry stiff meringue mounds (high roughness, blunt bottom, scalloped bumpy top) are unformed clumps, NOT hearts/tulips!
+  if (
+    (extra.foamRoughness || 0) >= 13.0 &&
+    feat.tipTaperRatio >= 0.58 &&
+    feat.solidity >= 0.54 &&
+    feat.stackedCompCount <= 1 &&
+    feat.vertStripeEnergy < 0.095
+  ) {
+    sSolid += 6.0;
+    sHeart -= 4.0;
+    sTulip -= 4.0;
+  }
 
   if (feat.topCleftDepth < 0.045) sSolid += 2.6;
   if (feat.tipTaperRatio >= 0.47) sSolid += 2.6;
@@ -2535,10 +2658,13 @@ function classifyPatternV2(feat, fillRatio, hasVisibleArt, extra = {}) {
 
 /**
  * Pattern-aware WLAC/SCA-inspired 5-dimension barista scoring and primary issue diagnosis.
+ * Calibrated for the 5 professional milk-foam states: silky, thin_blurry, coarse_bubbles, stratified (前淡后白), dry_stiff (过于干硬).
  */
 export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   const pattern = targetPattern || sf.detectedPattern || 'heart';
   const hasVisibleArt = Boolean(sf.hasVisibleArt);
+  const dryClumpScore = sf.dryClumpScore ?? 0;
+  const stratifiedScore = sf.stratifiedScore ?? 0;
 
   // 1. Centering & Proportion (居中占比)
   let sizePenalty = 0;
@@ -2568,45 +2694,72 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   const lobePen =
     pattern === 'heart' && sf.upperLobeBalance != null ? Math.max(0, 0.92 - sf.upperLobeBalance) * 115 : 0;
   const symTailPen = pattern !== 'solid' ? sf.tailSeverity * 8 : 0;
-  const symmetryScore = Math.round(clamp(hasVisibleArt ? symBase - axisPen - lobePen - symTailPen : 38, 34, 96));
+  const drySymPen = dryClumpScore >= 0.50 ? (dryClumpScore - 0.35) * 32 : 0;
+  const symmetryScore = Math.round(clamp(hasVisibleArt ? symBase - axisPen - lobePen - symTailPen - drySymPen : 38, 34, 96));
 
   // 3. Contrast & Crema Canvas Cleanliness (黑白对比与底色洁净)
   const isPaleWashedCrema = sf.cremaSatMedian < 0.39;
   const effectiveOuterLeak =
     isPaleWashedCrema || sf.fillRatio < 0.16 ? sf.outerWhiteLeak : Math.max(0, sf.outerWhiteLeak - 0.08);
   const palePen =
-    (isPaleWashedCrema ? Math.max(0, sf.cremaMedian - 150) * 1.15 : Math.max(0, sf.cremaMedian - 188) * 0.32) +
-    Math.max(0, effectiveOuterLeak - 0.035) * 175;
+    (isPaleWashedCrema ? Math.max(0, sf.cremaMedian - 150) * 1.05 : Math.max(0, sf.cremaMedian - 188) * 0.32) +
+    Math.max(0, effectiveOuterLeak - 0.035) * 165;
   const dirtyCanvasPen = Math.max(0, 0.86 - sf.canvasCleanliness) * 30 + Math.max(0, sf.paleSwirlRatio - 0.05) * 52;
-  const fuzzyContrastPen = Math.max(0, sf.haloRatio - 0.22) * 76 + Math.max(0, 0.38 - sf.edgeSharpness) * 62;
+  const fuzzyContrastPen = Math.min(24, Math.max(0, sf.haloRatio - 0.22) * 66) + Math.max(0, 0.38 - sf.edgeSharpness) * 56;
+  const stratContrastPen = stratifiedScore >= 0.45 ? (stratifiedScore - 0.35) * 14 : 0;
   const rawContrast = 48 + clamp(sf.effectiveContrastGap / 85, 0, 1.08) * 46;
-  const contrastScore = Math.round(clamp(rawContrast - palePen - dirtyCanvasPen - fuzzyContrastPen, 32, 96));
+  const contrastScore = Math.round(clamp(rawContrast - palePen - dirtyCanvasPen - fuzzyContrastPen - stratContrastPen, 34, 96));
 
-  // 4. Microfoam Texture & Isolated Macro-Bubble Freedom (奶泡细腻)
-  const macroBubPen =
-    sf.macroBubbleCount === 0
-      ? 0
-      : sf.macroBubbleCount === 1
-      ? 4
-      : sf.macroBubbleCount === 2
-      ? 12
-      : Math.min(56, 24 + (sf.macroBubbleCount - 2) * 9.5);
+  // 4. Microfoam Texture & Professional Milk-State Fidelity (奶泡细腻 — catches coarse bubbles, dry stiff clumps, stratified & watery foam!)
+  const isStratPinholes = stratifiedScore >= 0.72 && sf.macroBubbleCount <= 3 && sf.foamPitPct < 1.5;
+  const macroBubPen = isStratPinholes
+    ? sf.macroBubbleCount * 4.5
+    : sf.macroBubbleCount === 0
+    ? 0
+    : sf.macroBubbleCount === 1
+    ? 4
+    : sf.macroBubbleCount === 2
+    ? 11
+    : Math.min(54, 24 + (sf.macroBubbleCount - 2) * 9.0);
   const pitPen = Math.max(0, sf.foamPitPct - 1.2) * 14;
-  const roughPen = Math.max(0, sf.foamRoughness - 8.6) * 3.6;
-  const haloPen = Math.max(0, sf.haloRatio - 0.21) * 68;
-  const softEdgeTexPen = Math.max(0, 0.42 - sf.edgeSharpness) * 72;
-  let textureScore = Math.round(clamp(95 - macroBubPen - pitPen - roughPen - haloPen - softEdgeTexPen, 32, 96));
+  const roughPen = Math.max(0, sf.foamRoughness - 8.6) * 3.4;
+  const haloPen = Math.min(24, Math.max(0, sf.haloRatio - 0.21) * 60);
+  const softEdgeTexPen = Math.max(0, 0.42 - sf.edgeSharpness) * 66;
+  const dryTexPen = dryClumpScore >= 0.45 ? dryClumpScore * 54 : 0;
+  // Avoid double-stacking stratified penalty on top of existing haloPen + roughPen!
+  const stratTexPen = stratifiedScore >= 0.45 ? Math.max(0, stratifiedScore * 28 - (haloPen + roughPen) * 0.82) : 0;
+  // Low-contrast pale blurry foam (thin/watery milk) should never score café-grade 90+ microfoam!
+  const wateryTexPen =
+    sf.effectiveContrastGap < 56 && sf.edgeSharpness < 0.42 && sf.cremaSatMedian < 0.44
+      ? clamp((56 - sf.effectiveContrastGap) / 14, 0, 1) * 20
+      : 0;
+  let textureScore = Math.round(
+    clamp(95 - macroBubPen - pitPen - roughPen - haloPen - softEdgeTexPen - dryTexPen - stratTexPen - wateryTexPen, 32, 96)
+  );
   if (options.foamFeel === 'thick') textureScore = Math.round(clamp(textureScore - 4, 32, 96));
   if (options.foamFeel === 'thin') textureScore = Math.round(clamp(textureScore - 5, 32, 96));
 
   // 5. Pattern Definition & Structural Fidelity (花型完整与边缘锐度)
   let defScore = 64 + sf.edgeSharpness * 32; // Crisp -> 92..96, soft/fuzzy -> 64..77
-  defScore -= Math.max(0, sf.haloRatio - 0.20) * 60;
+  const tailDefPen =
+    pattern !== 'solid' ? sf.tailSeverity * 26 + (sf.hasDripDot ? 5 : 0) + (sf.topRimSmear ? 6 : 0) : 0;
+  // Coarse bubbles visibly break foam boundaries & fracture lines (capped combined with tail so bubbly pours don't collapse to 30!)
+  const bubDefPen = !isStratPinholes && sf.macroBubbleCount >= 3 ? Math.min(26, (sf.macroBubbleCount - 2) * 6.5) : 0;
+  const defHaloScale = bubDefPen >= 16 ? 0.55 : 1.0;
+  defScore -= Math.min(22, Math.max(0, sf.haloRatio - 0.20) * 55) * defHaloScale;
   if (!hasVisibleArt || sf.fillRatio < 0.05) defScore -= 38;
   else if (sf.fillRatio < 0.10) defScore -= (0.10 - sf.fillRatio) * 260;
 
-  if (pattern !== 'solid') {
-    defScore -= sf.tailSeverity * 26 + (sf.hasDripDot ? 5 : 0) + (sf.topRimSmear ? 6 : 0);
+  defScore -= Math.min(34, tailDefPen + bubDefPen);
+  if (sf.effectiveContrastGap < 56 && sf.edgeSharpness < 0.42 && sf.cremaSatMedian < 0.44) {
+    defScore -= clamp((56 - sf.effectiveContrastGap) / 16, 0, 1) * 14;
+  }
+
+  if (dryClumpScore >= 0.45) {
+    defScore -= dryClumpScore * 32;
+  }
+  if (stratifiedScore >= 0.45) {
+    defScore -= Math.max(0, stratifiedScore * 16 - tailDefPen * 0.55);
   }
 
   let anatomyPenalty = 0;
@@ -2614,7 +2767,11 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     if (pattern === 'tulip') {
       const effLayers = Math.max(sf.pairedCoarseMin, Math.round(sf.meanInnerCoarse), sf.stackedCompCount);
       if (effLayers < 2) anatomyPenalty += 16;
-      if (sf.collapsedTopFlame >= 0.55) anatomyPenalty += (sf.collapsedTopFlame - 0.48) * 26;
+      const isCleanStackedTop =
+        sf.stackedCompCount >= 3 && sf.meanValleyDepthNorm >= 0.75 && sf.spineWhiteFrac <= 0.72;
+      if (sf.collapsedTopFlame >= 0.55 && !isCleanStackedTop) {
+        anatomyPenalty += (sf.collapsedTopFlame - 0.48) * 26;
+      }
       if (sf.meanValleyDepthNorm < 0.45) anatomyPenalty += (0.45 - sf.meanValleyDepthNorm) * 38;
       if (sf.spineWhiteFrac > 0.78 && sf.meanValleyDepthNorm < 0.72) anatomyPenalty += 8;
     } else if (pattern === 'heart') {
@@ -2629,7 +2786,8 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
       if (sf.vertStripeEnergy < 0.145) anatomyPenalty += (0.145 - sf.vertStripeEnergy) * 160;
       if (sf.meanValleyDepthNorm < 0.50) anatomyPenalty += (0.50 - sf.meanValleyDepthNorm) * 34;
     } else if (pattern === 'solid') {
-      const isCleanMonk = sf.mainCircularity >= 0.72 && sf.radialRipple <= 0.035 && sf.solidity >= 0.68;
+      const isCleanMonk =
+        sf.mainCircularity >= 0.72 && sf.radialRipple <= 0.035 && sf.solidity >= 0.68 && dryClumpScore < 0.45;
       if (isCleanMonk) {
         defScore = Math.max(defScore, 88 - Math.max(0, 0.45 - sf.edgeSharpness) * 24);
       } else {
@@ -2656,28 +2814,48 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   const minDim = Math.min(definitionScore, symmetryScore, textureScore, contrastScore, centeringScore);
 
   let severeDefectPen = 0;
-  if (pattern !== 'solid' && sf.tailSeverity >= 0.50) severeDefectPen += sf.tailSeverity * 5.5;
-  if (sf.macroBubbleCount >= 4) severeDefectPen += Math.min(9, 4.5 + (sf.macroBubbleCount - 4) * 2.0);
+  if (pattern !== 'solid' && sf.tailSeverity >= 0.50 && sf.macroBubbleCount < 4) severeDefectPen += sf.tailSeverity * 4.5;
+  if (sf.macroBubbleCount >= 4) severeDefectPen += Math.min(7.5, 3.5 + (sf.macroBubbleCount - 4) * 1.1);
   if (sf.canvasCleanliness < 0.55) severeDefectPen += (0.55 - sf.canvasCleanliness) * 12;
+  if (dryClumpScore >= 0.55) severeDefectPen += (dryClumpScore - 0.45) * 14;
 
-  const totalScore = Math.round(clamp(weightedAvg * 0.77 + minDim * 0.23 - severeDefectPen, 34, 96));
-
-  // Primary Barista Issue Decision Tree
-  let issueId = 'great_next';
+  // Mild floor lift for readable thin/watery pours (prevents quadruple-penalizing halo down to 44 when pattern is readable!)
+  let totalRaw = weightedAvg * 0.77 + minDim * 0.23 - severeDefectPen;
   if (
+    pattern !== 'solid' &&
+    sf.effectiveContrastGap < 62 &&
+    sf.haloRatio >= 0.30 &&
+    sf.macroBubbleCount <= 1 &&
+    dryClumpScore < 0.35 &&
+    sf.fillRatio >= 0.10
+  ) {
+    totalRaw = Math.max(totalRaw, 54 + clamp((symmetryScore - 45) / 50, 0, 1) * 7);
+  }
+  const totalScore = Math.round(clamp(totalRaw, 34, 96));
+
+  // Primary Barista Issue Decision Tree (calibrated with all 5 professional milk-foam states!)
+  let issueId = 'great_next';
+  if (dryClumpScore >= 0.55 && sf.macroBubbleCount <= 3) {
+    issueId = 'dry_stiff';
+  } else if (stratifiedScore >= 0.72 && sf.macroBubbleCount <= 3 && sf.foamPitPct < 1.5) {
+    issueId = 'stratified';
+  } else if (
     sf.macroBubbleCount >= 3 ||
     sf.foamPitPct >= 2.2 ||
-    sf.foamRoughness >= 13.5
+    (sf.foamRoughness >= 13.5 && dryClumpScore < 0.50)
   ) {
     if (pattern !== 'solid' && sf.tailSeverity >= 0.72 && sf.macroBubbleCount <= 5) {
       issueId = 'heavy_tail';
     } else {
       issueId = 'coarse_bubbles';
     }
+  } else if (stratifiedScore >= 0.55) {
+    issueId = 'stratified';
   } else if (
     sf.haloRatio >= 0.35 ||
     (sf.edgeSharpness < 0.22 && sf.haloRatio >= 0.18) ||
-    (sf.haloRatio >= 0.22 && sf.fillRatio < 0.12 && sf.foamRoughness >= 6.5)
+    (sf.haloRatio >= 0.22 && sf.fillRatio < 0.12 && sf.foamRoughness >= 6.5) ||
+    (sf.effectiveContrastGap < 54 && sf.edgeSharpness < 0.40 && sf.cremaSatMedian < 0.44 && sf.haloRatio >= 0.14)
   ) {
     issueId = 'thin_blurry';
   } else if (
@@ -2700,13 +2878,13 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     issueId = sf.offRightPattern > 0 ? 'offset_right' : 'offset_left';
   } else if (Math.abs(sf.offDownPattern) >= 0.16) {
     issueId = sf.offDownPattern > 0 ? 'offset_low' : 'offset_high';
-  } else if (symmetryScore < 74 || (Math.abs(sf.tiltDeg) >= 13 && symmetryScore < 82)) {
+  } else if (symmetryScore < 74) {
     issueId = 'tilted';
   } else if (totalScore < 82) {
     const dims = [
-      { id: 'collapsed_shape', v: definitionScore },
+      { id: dryClumpScore >= 0.45 ? 'dry_stiff' : 'collapsed_shape', v: definitionScore },
       { id: 'tilted', v: symmetryScore },
-      { id: 'coarse_bubbles', v: textureScore },
+      { id: stratifiedScore >= 0.45 ? 'stratified' : 'coarse_bubbles', v: textureScore },
       { id: 'dirty_canvas', v: contrastScore },
       {
         id:
@@ -2920,55 +3098,192 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     }
   }
 
+  // Continuous smoothed pattern luminance-contrast field:
+  // On ultra-pale low-contrast milky cups, subtract a coarse local mean so cup-wide shadow gradients never hijack the spine!
+  const patRaw = new Float32Array(size * size);
+  const lumDenom = Math.max(30, p92 - cremaMedian);
+  const isVeryPaleCup = lumGap < 58 && cremaSatMedian < 0.40;
+  let localBg = null;
+  if (isVeryPaleCup) {
+    // Fast coarse 4x4 downsampled local baseline (subtracts cup-wide shadows while preserving faint tulip/rosetta petals!)
+    const gN = 4;
+    const cell = size / gN;
+    const gSum = new Float32Array(gN * gN);
+    const gCnt = new Float32Array(gN * gN);
+    for (let y = 2; y < size - 2; y += 2) {
+      const gy = Math.min(gN - 1, (y / cell) | 0);
+      const row = y * size;
+      for (let x = 2; x < size - 2; x += 2) {
+        const p = row + x;
+        if (!insideMask[p]) continue;
+        const gx = Math.min(gN - 1, (x / cell) | 0);
+        const gi = gy * gN + gx;
+        gSum[gi] += lums[p];
+        gCnt[gi] += 1;
+      }
+    }
+    const gVal = new Float32Array(gN * gN);
+    for (let i = 0; i < gN * gN; i++) gVal[i] = gCnt[i] > 2 ? gSum[i] / gCnt[i] : cremaMedian;
+    localBg = new Float32Array(size * size);
+    for (let y = 1; y < size - 1; y++) {
+      const fyG = clamp(y / cell - 0.5, 0, gN - 1.001);
+      const y0 = fyG | 0;
+      const ty = fyG - y0;
+      const row = y * size;
+      for (let x = 1; x < size - 1; x++) {
+        const fxG = clamp(x / cell - 0.5, 0, gN - 1.001);
+        const x0 = fxG | 0;
+        const tx = fxG - x0;
+        const i00 = y0 * gN + x0;
+        const v0 = gVal[i00] + (gVal[i00 + 1] - gVal[i00]) * tx;
+        const v1 = gVal[i00 + gN] + (gVal[i00 + gN + 1] - gVal[i00 + gN]) * tx;
+        localBg[row + x] = v0 + (v1 - v0) * ty;
+      }
+    }
+  }
+
+  const patFloor = cremaMedian + Math.max(12, lumDenom * 0.26);
+  const patRange = Math.max(22, p92 - patFloor);
+  const satDenom = Math.max(0.14, cremaSatMedian * 0.65);
+  for (let y = 1; y < size - 1; y++) {
+    const dy = y - half;
+    const row = y * size;
+    for (let x = 1; x < size - 1; x++) {
+      const p = row + x;
+      if (!insideMask[p]) continue;
+      const distR = Math.hypot(x - half, dy) / innerR;
+      if (distR > 0.89) continue;
+      const edgeFade = distR > 0.84 ? clamp((0.89 - distR) / 0.05, 0, 1) : 1;
+      if (isVeryPaleCup && localBg) {
+        const locExcess = Math.max(0, lums[p] - (localBg[p] + 4));
+        const globExcess = Math.max(0, lums[p] - (cremaMedian + 8));
+        const satW = clamp((cremaSatMedian + 0.04 - hsvSats[p]) / Math.max(0.12, cremaSatMedian * 0.72), 0.20, 1.0);
+        patRaw[p] = clamp((locExcess / Math.max(18, lumGap * 0.75)) * 0.70 + (globExcess / patRange) * 0.30, 0, 1) * satW * edgeFade;
+      } else {
+        const excess = Math.max(0, lums[p] - patFloor);
+        const satW = clamp((cremaSatMedian + 0.05 - hsvSats[p]) / satDenom, 0.12, 1.0);
+        patRaw[p] = clamp((excess / patRange) * satW, 0, 1) * edgeFade;
+      }
+    }
+  }
+
+  // Light 3-tap Gaussian [1, 2, 1]/4 -> smooths pixel aliasing while keeping sharp heart clefts & fine rosetta ribs intact!
+  const patTmp = new Float32Array(size * size);
+  const patSmooth = new Float32Array(size * size);
+  for (let y = 2; y < size - 2; y++) {
+    const row = y * size;
+    for (let x = 2; x < size - 2; x++) {
+      const p = row + x;
+      if (!insideMask[p]) continue;
+      patTmp[p] = (patRaw[p - 1] + patRaw[p] * 2 + patRaw[p + 1]) * 0.25;
+    }
+  }
+  for (let y = 2; y < size - 2; y++) {
+    const row = y * size;
+    for (let x = 2; x < size - 2; x++) {
+      const p = row + x;
+      if (!insideMask[p]) continue;
+      patSmooth[p] = (patTmp[p - size] + patTmp[p] * 2 + patTmp[p + size]) * 0.25;
+    }
+  }
+
+  let softSumX = 0;
+  let softSumY = 0;
+  let softSumW = 0;
+  for (let y = 2; y < size - 2; y += 2) {
+    const row = y * size;
+    for (let x = 2; x < size - 2; x += 2) {
+      const v = patSmooth[row + x];
+      if (v > 0.18) {
+        const w = v * v;
+        softSumX += x * w;
+        softSumY += y * w;
+        softSumW += w;
+      }
+    }
+  }
+  const fxSoft = softSumW > 8 ? softSumX / softSumW : fx;
+  const fySoft = softSumW > 8 ? softSumY / softSumW : fy;
+
   let maxFoamDist = innerR * 0.44;
   for (let y = 2; y < size - 2; y += 2) {
     for (let x = 2; x < size - 2; x += 2) {
-      if (foamMask[y * size + x]) {
-        const d = Math.hypot(x - fx, y - fy);
+      const p = y * size + x;
+      if (foamMask[p] || patSmooth[p] >= 0.34) {
+        const d = Math.hypot(x - fxSoft, y - fySoft);
         if (d > maxFoamDist) maxFoamDist = d;
       }
     }
   }
-  const symRoiR = Math.min(innerR * 0.90, maxFoamDist * 1.10);
+  const symRoiR = Math.min(innerR * 0.90, maxFoamDist * 1.12);
   const symRoiR2 = symRoiR * symRoiR;
 
-  // --- Full 180-Degree Pattern-Local Rotation-Invariant Symmetry Spine Search ---
-  const evalSymmetryAt = (deg, centerX, centerY, step = 3) => {
+  const sampleBilinear = (arr, x, y) => {
+    const x0 = x | 0;
+    const y0 = y | 0;
+    const tx = x - x0;
+    const ty = y - y0;
+    const i00 = y0 * size + x0;
+    const v0 = arr[i00] + (arr[i00 + 1] - arr[i00]) * tx;
+    const v1 = arr[i00 + size] + (arr[i00 + size + 1] - arr[i00 + size]) * tx;
+    return v0 + (v1 - v0) * ty;
+  };
+
+  // --- Full 180-Degree Rotation-Invariant Continuous Bilateral Symmetry Spine Search (ZERO camera-angle bias!) ---
+  const hardSymWeight = clamp((fillRatio - 0.14) / 0.10, 0, 1) * 0.36;
+  const lumSymWeight = fillRatio < 0.15 ? 0.38 : 0.24;
+  const softSymWeight = 1 - hardSymWeight - lumSymWeight;
+
+  const evalSymmetryAt = (deg, lateralShift = 0, step = 3) => {
     const rad = (deg * Math.PI) / 180;
     const nx = Math.cos(rad);
     const ny = Math.sin(rad);
+    const centerX = fxSoft + lateralShift * nx;
+    const centerY = fySoft + lateralShift * ny;
 
+    let patDiff = 0;
+    let patSum = 0;
     let diffSum = 0;
+    let pairW = 0;
     let foamOverlap = 0;
     let foamUnion = 0;
-    let pairCount = 0;
 
     const yMin = Math.max(2, Math.floor(centerY - symRoiR));
-    const yMax = Math.min(size - 2, Math.ceil(centerY + symRoiR));
+    const yMax = Math.min(size - 3, Math.ceil(centerY + symRoiR));
     const xMin = Math.max(2, Math.floor(centerX - symRoiR));
-    const xMax = Math.min(size - 2, Math.ceil(centerX + symRoiR));
+    const xMax = Math.min(size - 3, Math.ceil(centerX + symRoiR));
 
     for (let y = yMin; y < yMax; y += step) {
       const dy0 = y - centerY;
+      const row = y * size;
       for (let x = xMin; x < xMax; x += step) {
         const dx0 = x - centerX;
         if (dx0 * dx0 + dy0 * dy0 > symRoiR2) continue;
-        const p = y * size + x;
+        const p = row + x;
         if (!insideMask[p]) continue;
         const proj = dx0 * nx + dy0 * ny;
         if (proj <= 0) continue;
 
-        const mx = Math.round(x - 2 * proj * nx);
-        const my = Math.round(y - 2 * proj * ny);
-        if (mx < 1 || mx >= size - 1 || my < 1 || my >= size - 1) continue;
+        const mxf = x - 2 * proj * nx;
+        const myf = y - 2 * proj * ny;
+        if (mxf < 2 || mxf >= size - 3 || myf < 2 || myf >= size - 3) continue;
+        const mx = Math.round(mxf);
+        const my = Math.round(myf);
         const mp = my * size + mx;
         if (!insideMask[mp]) continue;
 
-        if (foamDilated[p] || foamDilated[mp]) {
-          diffSum += Math.abs(lums[p] - lums[mp]);
-          pairCount++;
+        const pv = patSmooth[p];
+        const mv = sampleBilinear(patSmooth, mxf, myf);
+        const pTot = pv + mv;
+        if (pTot > 0.14) {
+          patDiff += Math.abs(pv - mv);
+          patSum += pTot;
+          const ml = sampleBilinear(lums, mxf, myf);
+          const w = pTot * 0.5;
+          diffSum += Math.abs(lums[p] - ml) * w;
+          pairW += w;
         }
-        if (foamMask[p] || foamMask[mp]) {
+        if (hardSymWeight > 0 && (foamMask[p] || foamMask[mp])) {
           foamUnion++;
           if ((foamMask[p] && foamDilated[mp]) || (foamMask[mp] && foamDilated[p])) {
             foamOverlap++;
@@ -2977,104 +3292,311 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
       }
     }
 
-    const lumSym = pairCount > 18 ? 1 - diffSum / (pairCount * Math.max(48, dynamicRange)) : 0.5;
-    const maskIoU = foamUnion > 12 ? foamOverlap / foamUnion : lumSym * 0.85;
-    return lumSym * 0.30 + maskIoU * 0.70;
+    const softDice = patSum > 6 ? clamp(1 - patDiff / patSum, 0, 1) : 0.5;
+    const lumSym = pairW > 6 ? clamp(1 - diffSum / (pairW * Math.max(40, dynamicRange)), 0, 1) : 0.5;
+    const maskIoU = foamUnion > 12 ? foamOverlap / foamUnion : softDice;
+    const rawScore = softDice * softSymWeight + lumSym * lumSymWeight + maskIoU * hardSymWeight;
+    const shiftReg = Math.abs(lateralShift) * 0.0008;
+    return { score: rawScore - shiftReg, raw: rawScore, softDice };
   };
 
-  let bestSpineDeg = 0;
-  let bestSearchVal = -1;
-  let bestIntrinsicSym = 0;
+  // Bubble-proof, 100% rotation-invariant anatomical D1 polarity & stripe evaluator for any candidate axis (deg, axX, axY)
+  const evalAxisStructure = (deg, axX, axY) => {
+    const rad = (deg * Math.PI) / 180;
+    const dX0 = -Math.sin(rad);
+    const dY0 = Math.cos(rad);
+    const rX0 = Math.cos(rad);
+    const rY0 = Math.sin(rad);
 
+    // Collect cleaned pattern points (ignore isolated 1-pixel specular bubble dots via 4-neighbor check!)
+    const useSoft = fillRatio < 0.16;
+    let minAl = 999, maxAl = -999, maxAc = 10;
+    const pts = [];
+    for (let y = 3; y < size - 3; y += 2) {
+      const row = y * size;
+      for (let x = 3; x < size - 3; x += 2) {
+        const p = row + x;
+        if (!insideMask[p]) continue;
+        const isFoam =
+          foamMask[p] && foamMask[p - 1] + foamMask[p + 1] + foamMask[p - size] + foamMask[p + size] >= 2;
+        const isSoft = useSoft && patSmooth[p] >= 0.34;
+        if (!isFoam && !isSoft) continue;
+        const rFull = Math.hypot(x - half, y - half) / rect.radius;
+        if (rFull > 0.88) continue;
+        const along = (x - axX) * dX0 + (y - axY) * dY0;
+        const across = (x - axX) * rX0 + (y - axY) * rY0;
+        const absAc = Math.abs(across);
+        if (along < minAl) minAl = along;
+        if (along > maxAl) maxAl = along;
+        if (absAc > maxAc) maxAc = absAc;
+        pts.push({ along, across, absAc, rFull });
+      }
+    }
+
+    if (pts.length < 30) {
+      return { polUp: 0, polFlip: 0, polMag: 0, bestCleft: 0, stripeRatio: 1.0, flip: false };
+    }
+
+    // Robust trimmed bounds (3rd..97th percentile) so a single bubble near the rim NEVER distorts top/bottom!
+    const alArr = pts.map((p) => p.along).sort((a, b) => a - b);
+    const alLo = alArr[Math.floor(alArr.length * 0.025)];
+    const alHi = alArr[Math.floor(alArr.length * 0.975)];
+    const spanH = Math.max(18, alHi - alLo);
+    const halfWP = Math.max(12, maxAc);
+
+    const scoreDir = (sign) => {
+      // sign = +1: top is alLo (negative along), bottom is alHi (positive along)
+      // sign = -1: flipped 180°
+      const lo = sign > 0 ? alLo : -alHi;
+      const hi = sign > 0 ? alHi : -alLo;
+      const topColMax = new Map();
+      const botColMax = new Map();
+      let topZoneW = 0, topZoneN = 0;
+      let botZoneW = 0, botZoneN = 0;
+      let botEndMaxAc = 0, topEndMaxAc = 0;
+      let botTailHits = 0, topTailHits = 0;
+
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const al = pt.along * sign;
+        const ac = pt.across * sign;
+        const absAc = pt.absAc;
+        const col = Math.round(ac * 0.5);
+
+        if (al < lo + spanH * 0.48) {
+          const reach = -al;
+          const prev = topColMax.get(col);
+          if (prev === undefined || reach > prev) topColMax.set(col, reach);
+        }
+        if (al > hi - spanH * 0.48) {
+          const reach = al;
+          const prev = botColMax.get(col);
+          if (prev === undefined || reach > prev) botColMax.set(col, reach);
+        }
+        if (al >= lo + spanH * 0.10 && al <= lo + spanH * 0.36) {
+          topZoneW += absAc;
+          topZoneN++;
+        }
+        if (al >= hi - spanH * 0.20) {
+          botZoneW += absAc;
+          botZoneN++;
+          if (absAc > botEndMaxAc) botEndMaxAc = absAc;
+        }
+        if (al <= lo + spanH * 0.20) {
+          if (absAc > topEndMaxAc) topEndMaxAc = absAc;
+        }
+        if (absAc <= innerR * 0.13 && pt.rFull >= 0.72) {
+          if (al > hi - spanH * 0.24) botTailHits++;
+          if (al < lo + spanH * 0.24) topTailHits++;
+        }
+      }
+
+      const topCtr = [], topShL = [], topShR = [];
+      const ctrBinLimTop = Math.max(1, Math.round(halfWP * 0.08 * 0.5));
+      const shBinLo = Math.max(2, Math.round(halfWP * 0.18 * 0.5));
+      const shBinHi = Math.max(shBinLo + 1, Math.round(halfWP * 0.68 * 0.5));
+      for (const [col, reach] of topColMax) {
+        if (Math.abs(col) <= ctrBinLimTop) topCtr.push(reach);
+        else if (col <= -shBinLo && col >= -shBinHi) topShL.push(reach);
+        else if (col >= shBinLo && col <= shBinHi) topShR.push(reach);
+      }
+      let topCleft = 0;
+      if (topShL.length >= 2 && topShR.length >= 2) {
+        const cTop = topCtr.length >= 1 ? quantileOf(topCtr, 0.50, -lo - spanH * 0.45) : -lo - spanH * 0.45;
+        const lTop = quantileOf(topShL, 0.75, cTop);
+        const rTop = quantileOf(topShR, 0.75, cTop);
+        const minLift = Math.min(lTop - cTop, rTop - cTop);
+        const avgLift = 0.5 * (lTop + rTop) - cTop;
+        topCleft = clamp((minLift > 0 ? avgLift : avgLift * 0.35) / spanH, -0.35, 0.35);
+      }
+
+      const botCtr = [], botShL = [], botShR = [];
+      const ctrBinLimBot = Math.max(1, Math.round(halfWP * 0.10 * 0.5));
+      for (const [col, reach] of botColMax) {
+        if (Math.abs(col) <= ctrBinLimBot) botCtr.push(reach);
+        else if (col <= -shBinLo && col >= -shBinHi) botShL.push(reach);
+        else if (col >= shBinLo && col <= shBinHi) botShR.push(reach);
+      }
+      let botPoint = 0;
+      if (botCtr.length >= 1 && botShL.length >= 2 && botShR.length >= 2) {
+        const cBot = quantileOf(botCtr, 0.75, 0);
+        const lBot = quantileOf(botShL, 0.70, cBot);
+        const rBot = quantileOf(botShR, 0.70, cBot);
+        const minTip = Math.min(cBot - lBot, cBot - rBot);
+        const avgTip = cBot - 0.5 * (lBot + rBot);
+        botPoint = clamp((minTip > 0 ? avgTip : avgTip * 0.35) / spanH, -0.35, 0.35);
+      }
+
+      const topW = topZoneW / Math.max(1, topZoneN);
+      const botW = botZoneW / Math.max(1, botZoneN);
+      const widthBias = clamp((topW - botW) / halfWP, -0.45, 0.45);
+      // Only credit a rim-approaching tail if that end is genuinely narrow (stops wide upper-cup lobes flipping hearts!)
+      const validBotTail = botEndMaxAc <= halfWP * 0.42 ? botTailHits : 0;
+      const validTopTail = topEndMaxAc <= halfWP * 0.42 ? topTailHits : 0;
+      const tailBias = clamp((validBotTail - validTopTail) / 14, -0.4, 0.8);
+      const total = topCleft * 5.6 + botPoint * 4.2 + widthBias * 0.35 + tailBias * 0.85;
+      return { total, topCleft, botPoint };
+    };
+
+    const up = scoreDir(1);
+    const fl = scoreDir(-1);
+
+    // Along-spine vs across-spine gradient oscillation ratio inside pattern (rosettas & tulips stack stripes along spine!)
+    let alongGrad = 0;
+    let acrossGrad = 0;
+    let gradN = 0;
+    for (let y = 6; y < size - 6; y += 3) {
+      const row = y * size;
+      for (let x = 6; x < size - 6; x += 3) {
+        const p = row + x;
+        if (!insideMask[p] || patSmooth[p] < 0.18) continue;
+        const dx0 = x - axX;
+        const dy0 = y - axY;
+        if (dx0 * dx0 + dy0 * dy0 > symRoiR2) continue;
+        const gx = lums[p + 2] - lums[p - 2];
+        const gy = lums[p + 2 * size] - lums[p - 2 * size];
+        alongGrad += Math.abs(gx * dX0 + gy * dY0);
+        acrossGrad += Math.abs(gx * rX0 + gy * rY0);
+        gradN++;
+      }
+    }
+    const stripeRatio = gradN > 25 ? alongGrad / Math.max(1, acrossGrad) : 1.0;
+
+    return {
+      polUp: up.total,
+      polFlip: fl.total,
+      polMag: Math.abs(up.total - fl.total),
+      bestCleft: Math.max(up.topCleft, fl.topCleft),
+      stripeRatio,
+      flip: fl.total > up.total + 0.08 || (Math.abs(fl.total - up.total) <= 0.08 && dY0 < 0)
+    };
+  };
+
+  // Stage 1: Coarse 180° global scan (every 3°) with lateral shift [-4, 0, +4]
+  const coarseBins = [];
   for (let deg = -90; deg < 90; deg += 3) {
-    const sc = evalSymmetryAt(deg, fx, fy, 3);
-    // Balanced tie-breaker (0.038) keeps upright tulips steady without clamping genuinely 90° rolled pours!
-    const uprightPref = 0.038 * Math.cos((deg * Math.PI) / 180) * Math.cos((deg * Math.PI) / 180);
-    if (sc + uprightPref > bestSearchVal) {
-      bestSearchVal = sc + uprightPref;
-      bestSpineDeg = deg;
-      bestIntrinsicSym = sc;
+    let bestBin = { deg, shift: 0, score: -1, raw: 0, softDice: 0.5 };
+    for (const sh of [-4, 0, 4]) {
+      const r = evalSymmetryAt(deg, sh, 3);
+      if (r.score > bestBin.score) {
+        bestBin = { deg, shift: sh, ...r };
+      }
+    }
+    coarseBins.push(bestBin);
+  }
+
+  // Stage 2: Extract top circular local maxima PLUS explicit 90°-orthogonal companion so true D1 axis is ALWAYS tested!
+  const normDeg180 = (d) => {
+    let x = ((d + 90) % 180 + 180) % 180 - 90;
+    if (x >= 90) x -= 180;
+    return x;
+  };
+  const axisDiff180 = (a, b) => {
+    let d = Math.abs(a - b) % 180;
+    return d > 90 ? 180 - d : d;
+  };
+
+  const nBins = coarseBins.length;
+  const maxCoarse = Math.max(...coarseBins.map((b) => b.score));
+  const peaks = [];
+  for (let i = 0; i < nBins; i++) {
+    const cur = coarseBins[i];
+    const prev = coarseBins[(i - 1 + nBins) % nBins];
+    const next = coarseBins[(i + 1) % nBins];
+    if (cur.score >= prev.score && cur.score >= next.score && cur.score >= maxCoarse - 0.14) {
+      peaks.push(cur);
+    }
+  }
+  peaks.sort((a, b) => b.score - a.score);
+  const topCandidates = [];
+  for (const pk of peaks) {
+    if (!topCandidates.some((c) => axisDiff180(c.deg, pk.deg) < 15)) {
+      topCandidates.push(pk);
+      if (topCandidates.length >= 6) break;
+    }
+  }
+  if (topCandidates.length === 0) {
+    topCandidates.push(coarseBins.reduce((a, b) => (b.score > a.score ? b : a), coarseBins[0]));
+  }
+  const orthoDeg = normDeg180(topCandidates[0].deg + 90);
+  if (!topCandidates.some((c) => axisDiff180(c.deg, orthoDeg) < 15)) {
+    const orthoBin = coarseBins.reduce(
+      (best, b) => (axisDiff180(b.deg, orthoDeg) < axisDiff180(best.deg, orthoDeg) ? b : best),
+      coarseBins[0]
+    );
+    if (orthoBin.score >= maxCoarse - 0.14) {
+      topCandidates.push(orthoBin);
     }
   }
 
-  let refinedSym = evalSymmetryAt(bestSpineDeg, fx, fy, 2);
-  let refinedDeg = bestSpineDeg;
-  for (let d = -3; d <= 3; d++) {
-    let deg = bestSpineDeg + d;
-    if (deg >= 90) deg -= 180;
-    if (deg < -90) deg += 180;
-    const sc = evalSymmetryAt(deg, fx, fy, 2);
-    if (sc > refinedSym) {
-      refinedSym = sc;
-      refinedDeg = deg;
+  // Stage 3: Two-pass high-precision refinement + disciplined 100% rotation-invariant D1 disambiguation
+  const refinedPeaks = [];
+  let maxRefinedSym = -1;
+  for (const cand of topCandidates) {
+    let cur = { deg: cand.deg, shift: cand.shift, score: -1, raw: 0.5, softDice: 0.5 };
+    for (let dd = -4; dd <= 4; dd += 1) {
+      const d = normDeg180(cand.deg + dd);
+      for (let ds = -4; ds <= 4; ds += 2) {
+        const sh = clamp(cand.shift + ds, -9, 9);
+        const r = evalSymmetryAt(d, sh, 2);
+        if (r.score > cur.score) {
+          cur = { deg: d, shift: sh, ...r };
+        }
+      }
+    }
+    const baseD = cur.deg;
+    const baseS = cur.shift;
+    for (const dd of [-0.5, 0, 0.5]) {
+      const d = normDeg180(baseD + dd);
+      for (const ds of [-1, 0, 1]) {
+        const sh = clamp(baseS + ds, -10, 10);
+        const r = evalSymmetryAt(d, sh, 2);
+        if (r.score > cur.score) {
+          cur = { deg: d, shift: sh, ...r };
+        }
+      }
+    }
+    if (cur.score > maxRefinedSym) maxRefinedSym = cur.score;
+    const rRad = (cur.deg * Math.PI) / 180;
+    const cAxX = fxSoft + cur.shift * Math.cos(rRad);
+    const cAxY = fySoft + cur.shift * Math.sin(rRad);
+    const st = evalAxisStructure(cur.deg, cAxX, cAxY);
+    refinedPeaks.push({ ...cur, rRad, struct: st });
+  }
+
+  let bestPeak = { deg: 0, shift: 0, score: -1, raw: 0.5, softDice: 0.5, totalScore: -1, struct: null };
+  for (const rp of refinedPeaks) {
+    const st = rp.struct;
+    // Only allow D1 bilateral structure (cleft/polarity/stripes) to disambiguate candidates close to top mirror symmetry!
+    const nearBest = rp.score >= maxRefinedSym - 0.055;
+    const d1Bonus = nearBest
+      ? clamp((st.bestCleft - 0.025) / 0.12, 0, 1) * 0.045 +
+        clamp(st.polMag / 1.6, 0, 1) * 0.022 +
+        clamp((st.stripeRatio - 1.08) / 0.72, 0, 1) * 0.018
+      : 0;
+    const totalScore = rp.score + d1Bonus;
+
+    const tieA = totalScore + 0.0015 * Math.cos(rp.rRad) ** 2;
+    const tieB = bestPeak.totalScore + 0.0015 * Math.cos((bestPeak.deg * Math.PI) / 180) ** 2;
+    if (totalScore > bestPeak.totalScore + 0.004 || (Math.abs(totalScore - bestPeak.totalScore) <= 0.004 && tieA > tieB)) {
+      bestPeak = { ...rp, totalScore };
     }
   }
-  bestSpineDeg = refinedDeg;
-  bestIntrinsicSym = refinedSym;
+
+  let bestSpineDeg = Math.round(bestPeak.deg * 10) / 10;
+  let bestIntrinsicSym = bestPeak.raw;
+  const bestSoftDice = bestPeak.softDice;
 
   const spineRad = (bestSpineDeg * Math.PI) / 180;
   let downX = -Math.sin(spineRad);
   let downY = Math.cos(spineRad);
   const rightX = Math.cos(spineRad);
   const rightY = Math.sin(spineRad);
+  const axisX = fxSoft + bestPeak.shift * rightX;
+  const axisY = fySoft + bestPeak.shift * rightY;
 
   let uprightRad = spineRad;
-  const evalEndStats = (dX, dY) => {
-    let topSh = -999, topCtr = -999, topW = 0, topN = 0, topMax = 0;
-    let botW = 0, botN = 0, botMax = 0, botTail = 0;
-    for (let y = 3; y < size - 3; y += 2) {
-      for (let x = 3; x < size - 3; x += 2) {
-        if (!foamMask[y * size + x]) continue;
-        const rFull = Math.hypot(x - half, y - half) / rect.radius;
-        if (rFull > 0.88) continue;
-        const along = (x - fx) * dX + (y - fy) * dY;
-        const across = Math.abs((x - fx) * rightX + (y - fy) * rightY);
-        if (along < -innerR * 0.20) {
-          topW += across;
-          topN++;
-          if (across > topMax) topMax = across;
-          const up = -along;
-          if (across < innerR * 0.08 && up > topCtr) topCtr = up;
-          if (across >= innerR * 0.14 && across <= innerR * 0.45 && up > topSh) topSh = up;
-        } else if (along > innerR * 0.30) {
-          botW += across;
-          botN++;
-          if (across > botMax) botMax = across;
-          if (across < innerR * 0.12 && rFull >= 0.72) botTail++;
-        }
-      }
-    }
-    const cleft = topSh > 0 && topCtr > 0 ? (topSh - topCtr) / innerR : 0;
-    return {
-      cleft,
-      topW: topW / Math.max(1, topN),
-      botW: botW / Math.max(1, botN),
-      topMax,
-      botMax,
-      botTail
-    };
-  };
-
-  const stUp = evalEndStats(downX, downY);
-  const stFlip = evalEndStats(-downX, -downY);
-  const isSideways = Math.abs(bestSpineDeg) > 58;
-  let shouldFlip = false;
-  if (isSideways) {
-    const scoreUp =
-      stUp.cleft * 4.0 +
-      (stUp.topMax > stUp.botMax * 1.15 ? 0.7 : 0) +
-      (stUp.topW > stUp.botW * 1.15 ? 0.5 : 0);
-    const scoreFl =
-      stFlip.cleft * 4.0 +
-      (stFlip.topMax > stFlip.botMax * 1.15 ? 0.7 : 0) +
-      (stFlip.topW > stFlip.botW * 1.15 ? 0.5 : 0);
-    if (scoreFl > scoreUp + 0.12) shouldFlip = true;
-  } else {
-    if (stFlip.cleft >= 0.08 && stUp.cleft <= 0.01 && stFlip.topW > stFlip.botW * 1.35 && stUp.botTail <= 2) {
-      shouldFlip = true;
-    }
-  }
-
+  const shouldFlip = bestPeak.struct ? bestPeak.struct.flip : false;
   if (shouldFlip) {
     downX = -downX;
     downY = -downY;
@@ -3087,12 +3609,15 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
   const alignedLum = new Float32Array(size * size);
   const alignedRawLum = new Float32Array(size * size);
   const alignedSat = new Float32Array(size * size);
+  const alignedPat = new Float32Array(size * size);
   const alignedMask = new Uint8Array(size * size);
   const alignedClean = new Uint8Array(size * size);
   const ca = Math.cos(uprightRad);
   const sa = Math.sin(uprightRad);
+  const axisAlignedX = half + (axisX - half) * ca + (axisY - half) * sa;
   const innerR90Sq = (rect.radius * 0.91) * (rect.radius * 0.91);
   const innerR80Sq = (rect.radius * 0.81) * (rect.radius * 0.81);
+  const useSoftMaskForShape = fillRatio >= 0.098 && fillRatio < 0.165 && haloRatio >= 0.34 && bestIntrinsicSym >= 0.62;
 
   for (let ay = 2; ay < size - 2; ay++) {
     const dy = ay - half;
@@ -3106,22 +3631,40 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
         alignedSat[aRow + ax] = cremaSatMedian;
         continue;
       }
-      const rx0 = Math.round(half + dx * ca - dy * sa);
-      const ry0 = Math.round(half + dx * sa + dy * ca);
-      if (rx0 >= 2 && rx0 < size - 2 && ry0 >= 2 && ry0 < size - 2) {
-        const rp = ry0 * size + rx0;
+      const rxf = half + dx * ca - dy * sa;
+      const ryf = half + dx * sa + dy * ca;
+      if (rxf >= 2 && rxf < size - 3 && ryf >= 2 && ryf < size - 3) {
         const ap = aRow + ax;
-        alignedLum[ap] = lums[rp];
-        alignedRawLum[ap] = rawLums[rp];
-        alignedSat[ap] = hsvSats[rp];
-        alignedMask[ap] = foamMask[rp];
-        if (
-          d2 <= innerR80Sq &&
-          foamMask[rp] &&
-          foamMask[rp - 1] + foamMask[rp + 1] + foamMask[rp - size] + foamMask[rp + size] >= 3
-        ) {
+        const aLum = sampleBilinear(lums, rxf, ryf);
+        const aRaw = sampleBilinear(rawLums, rxf, ryf);
+        const aSat = sampleBilinear(hsvSats, rxf, ryf);
+        const pv = sampleBilinear(patSmooth, rxf, ryf);
+        alignedLum[ap] = aLum;
+        alignedRawLum[ap] = aRaw;
+        alignedSat[ap] = aSat;
+        alignedPat[ap] = pv;
+        const distR = Math.sqrt(d2) / innerR;
+        const edgePen = distR > 0.87 ? 16 : 0;
+        const isF = aLum > foamThreshold + edgePen && aSat <= foamSatMax ? 1 : 0;
+        alignedMask[ap] = isF;
+        const softMaskThresh = isVeryPaleCup ? 0.36 : 0.44;
+        if (d2 <= innerR80Sq && (isF || (useSoftMaskForShape && pv >= softMaskThresh))) {
           alignedClean[ap] = 1;
         }
+      }
+    }
+  }
+  // Rotation-invariant 3-neighbor morphological cleanup on alignedClean (removes thin noisy smear filaments symmetrically!)
+  const alignedCleanCopy = new Uint8Array(alignedClean);
+  for (let ay = 3; ay < size - 3; ay++) {
+    const aRow = ay * size;
+    for (let ax = 3; ax < size - 3; ax++) {
+      const ap = aRow + ax;
+      if (
+        alignedCleanCopy[ap] &&
+        alignedCleanCopy[ap - 1] + alignedCleanCopy[ap + 1] + alignedCleanCopy[ap - size] + alignedCleanCopy[ap + size] < 3
+      ) {
+        alignedClean[ap] = 0;
       }
     }
   }
@@ -3157,7 +3700,8 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     cremaMedian,
     p92,
     foamThreshold,
-    obliqRatio
+    obliqRatio,
+    Math.min(srcW, srcH)
   );
   const sharpCanvas = measureEdgeSharpnessAndCanvas(
     rawLums,
@@ -3185,7 +3729,8 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     cremaMedian,
     foamThreshold,
     lumGap,
-    obliqRatio
+    obliqRatio,
+    axisAlignedX
   );
   const tailRes = detectDraggedTailCorridor(
     alignedRawLum,
@@ -3201,12 +3746,114 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     offDownPattern
   );
 
+  // Professional Milk-Foam State Metrics: Stratification (有分层·前淡后白) & Dry Stiff Clump (过于干硬)
+  let stratDenseN = 0;
+  let stratMidN = 0;
+  const softPatLums = [];
+  const softPatPts = [];
+  const stratSatCap = Math.max(foamSatMax + 0.12, cremaSatMedian * 0.72);
+  for (let y = 2; y < size - 2; y += 2) {
+    const dy = y - half;
+    const row = y * size;
+    for (let x = 2; x < size - 2; x += 2) {
+      const dx = x - half;
+      if (Math.hypot(dx, dy) > innerR * 0.85) continue;
+      const p = row + x;
+      if (!insideMask[p]) continue;
+      const lv = rawLums[p];
+      const sv = hsvSats[p];
+      if (lv > foamThreshold && sv <= foamSatMax) {
+        stratDenseN++;
+        softPatLums.push(lv);
+        softPatPts.push({ d: Math.hypot(x - fx, y - fy), l: lv });
+      } else if (lv > cremaMedian + 20 && lv <= foamThreshold + 6 && sv <= stratSatCap && sv < cremaSatMedian - 0.10) {
+        stratMidN++;
+        softPatLums.push(lv);
+        softPatPts.push({ d: Math.hypot(x - fx, y - fy), l: lv });
+      }
+    }
+  }
+  const stratHalo = stratMidN / Math.max(1, stratDenseN + stratMidN);
+  softPatLums.sort((a, b) => a - b);
+  const softLumSpread =
+    softPatLums.length >= 20
+      ? softPatLums[Math.floor(softPatLums.length * 0.85)] - softPatLums[Math.floor(softPatLums.length * 0.25)]
+      : 0;
+  let coreOuterDrop = 0;
+  if (softPatPts.length >= 24) {
+    softPatPts.sort((a, b) => a.d - b.d);
+    const kSplit = Math.max(1, Math.floor(softPatPts.length * 0.35));
+    let inSum = 0;
+    let outSum = 0;
+    for (let i = 0; i < kSplit; i++) inSum += softPatPts[i].l;
+    for (let i = softPatPts.length - kSplit; i < softPatPts.length; i++) outSum += softPatPts[i].l;
+    coreOuterDrop = (inSum - outSum) / kSplit;
+  }
+
   const autoDet = classifyPatternV2(patFeat, fillRatio, hasVisibleArt, {
     foamRoughness: bubbleRes.foamRoughness,
-    haloRatio
+    haloRatio,
+    macroBubbleCount: bubbleRes.macroBubbleCount,
+    edgeSharpness: sharpCanvas.edgeSharpness
   });
   const isManualPattern = Boolean(options.pattern && options.pattern !== 'auto');
   const pattern = isManualPattern ? options.pattern : autoDet.pattern;
+
+  // Dry Stiff Foam Clump Score (过于干硬: bulky opaque matte mound with 3D pillowy shading OR lumpy scalloped non-circular scoop!)
+  // Strictly gated to unformed solid clumps so bubbly hearts never get double-penalized as dry_stiff!
+  let dryClumpScore = 0;
+  if (patFeat.valid && autoDet.pattern === 'solid' && fillRatio >= 0.27 && effectiveContrastGap >= 74) {
+    const isExtremeMeringue = bubbleRes.foamRoughness >= 14.8 && fillRatio >= 0.30 && sharpCanvas.edgeSharpness <= 0.42;
+    const isCompactClump =
+      patFeat.solidity >= 0.52 &&
+      patFeat.vertStripeEnergy < 0.095 &&
+      patFeat.stackedCompCount <= 1 &&
+      patFeat.meanValleyDepthNorm < 0.62 &&
+      patFeat.mainCircularity < 0.70;
+    if (isExtremeMeringue || isCompactClump) {
+      const moundPart = clamp((bubbleRes.foamRoughness - 10.5) / 5.2, 0, 1) * 0.90;
+      const scoopPart =
+        isCompactClump && patFeat.mainCircularity < 0.70 && patFeat.vertStripeEnergy < 0.068
+          ? clamp((fillRatio - 0.34) / 0.12, 0, 1) *
+            clamp((0.72 - patFeat.mainCircularity) / 0.08, 0, 1) *
+            clamp((patFeat.solidity - 0.62) / 0.12, 0, 1) *
+            1.12
+          : 0;
+      dryClumpScore = Number(clamp(Math.max(moundPart, scoopPart), 0, 1).toFixed(3));
+    }
+  }
+
+  // Stratified Foam Score (有分层 · 前淡后白: dense stark white core coexisting with watery translucent outer wash & uneven layers!)
+  let stratifiedScore = 0;
+  if (effectiveContrastGap >= 58 && p92 >= 208 && dryClumpScore < 0.50 && autoDet.pattern !== 'solid') {
+    let stratA = 0;
+    if (haloRatio >= 0.24 && bubbleRes.foamRoughness >= 9.5 && (coreOuterDrop >= 16 || softLumSpread >= 34)) {
+      stratA =
+        clamp((haloRatio - 0.20) / 0.16, 0, 1) * 0.52 +
+        clamp((Math.max(coreOuterDrop, softLumSpread * 0.65) - 15) / 14, 0, 1) * 0.48;
+    }
+    let stratB = 0;
+    if (
+      stratHalo >= 0.27 &&
+      effectiveContrastGap >= 75 &&
+      patFeat.valid &&
+      patFeat.internalMaskIoU < 0.78 &&
+      (patFeat.radialRipple >= 0.095 || patFeat.collapsedTopFlame >= 0.55)
+    ) {
+      stratB =
+        clamp((stratHalo - 0.23) / 0.11, 0, 1) * 0.48 +
+        clamp((0.80 - patFeat.internalMaskIoU) / 0.16, 0, 1) * 0.48;
+    }
+    // Branch C: pale washed-out early-milk crema (low crema saturation < 0.46) + dense bright white late core + core->outer drop
+    // Safe margin: all rich golden silky cups have cremaSatMedian >= 0.54!
+    let stratC = 0;
+    if (cremaSatMedian < 0.46 && cremaMedian >= 148 && coreOuterDrop >= 18 && haloRatio >= 0.15) {
+      stratC =
+        clamp((0.48 - cremaSatMedian) / 0.09, 0, 1) * 0.50 +
+        clamp((coreOuterDrop - 15) / 10, 0, 1) * 0.50;
+    }
+    stratifiedScore = Number(clamp(Math.max(stratA, stratB, stratC), 0, 1).toFixed(3));
+  }
 
   const scoreFeatures = {
     detectedPattern: autoDet.pattern,
@@ -3228,6 +3875,11 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     effectiveContrastGap: Number(effectiveContrastGap.toFixed(1)),
     outerWhiteLeak: Number(outerWhiteLeak.toFixed(4)),
     haloRatio: Number(haloRatio.toFixed(4)),
+    stratHalo: Number(stratHalo.toFixed(3)),
+    coreOuterDrop: Number(coreOuterDrop.toFixed(1)),
+    softLumSpread: Number(softLumSpread.toFixed(1)),
+    dryClumpScore,
+    stratifiedScore,
     edgeSharpness: sharpCanvas.edgeSharpness,
     canvasCleanliness: sharpCanvas.canvasCleanliness,
     canvasLumStd: sharpCanvas.canvasLumStd,
@@ -3260,8 +3912,24 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
 
   const cupCenterImg = canonicalToImage(0, 0, ellipse);
   const foamCenterImg = canonicalToImage(ux * 0.91, uy * 0.91, ellipse);
-  const spineTopImg = canonicalToImage(-downX * 0.93, -downY * 0.93, ellipse);
-  const spineBotImg = canonicalToImage(downX * 0.93, downY * 0.93, ellipse);
+  const spinePerpOff = clamp(
+    (((axisX - half) * rightX + (axisY - half) * rightY) / rect.radius),
+    -0.32,
+    0.32
+  );
+  const spineChordHalf = Math.sqrt(Math.max(0.16, 0.93 * 0.93 - spinePerpOff * spinePerpOff));
+  const spineBaseU = spinePerpOff * rightX;
+  const spineBaseV = spinePerpOff * rightY;
+  const spineTopImg = canonicalToImage(
+    spineBaseU - downX * spineChordHalf,
+    spineBaseV - downY * spineChordHalf,
+    ellipse
+  );
+  const spineBotImg = canonicalToImage(
+    spineBaseU + downX * spineChordHalf,
+    spineBaseV + downY * spineChordHalf,
+    ellipse
+  );
 
   const macroBubblePoints = bubbleRes.macroBubbles.slice(0, 8).map((b) => {
     const cu = (b.x - half) / rect.radius;
@@ -3310,6 +3978,8 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     macroBubbleCount: bubbleRes.macroBubbleCount,
     macroBubblePoints,
     haloRatio: Number(haloRatio.toFixed(2)),
+    dryClumpScore,
+    stratifiedScore,
     edgeSharpness: sharpCanvas.edgeSharpness,
     canvasCleanliness: sharpCanvas.canvasCleanliness,
     paleSwirlRatio: sharpCanvas.paleSwirlRatio,

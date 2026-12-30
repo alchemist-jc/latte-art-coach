@@ -795,11 +795,23 @@ export function renderAnnotatedOverlay(canvas, imgElement, geometry, metrics, sh
     }
   } else {
     pills.push({ text: primaryBadge, tone: 'warn' });
-    if (metrics.definition != null && metrics.definition >= 84 && issueId !== 'collapsed_shape' && issueId !== 'heavy_tail') {
+    if (
+      metrics.definition != null &&
+      metrics.definition >= 84 &&
+      issueId !== 'collapsed_shape' &&
+      issueId !== 'heavy_tail' &&
+      issueId !== 'dry_stiff'
+    ) {
       pills.push({ text: `✓ 花型 ${metrics.definition}分`, tone: 'good' });
     } else if (metrics.contrast >= 84 && issueId !== 'washed_out' && issueId !== 'dirty_canvas') {
       pills.push({ text: `✓ 对比度 ${metrics.contrast}分`, tone: 'good' });
-    } else if (metrics.texture >= 84 && issueId !== 'coarse_bubbles' && issueId !== 'thin_blurry') {
+    } else if (
+      metrics.texture >= 84 &&
+      issueId !== 'coarse_bubbles' &&
+      issueId !== 'thin_blurry' &&
+      issueId !== 'dry_stiff' &&
+      issueId !== 'stratified'
+    ) {
       pills.push({ text: `✓ 奶泡 ${metrics.texture}分`, tone: 'good' });
     } else if (metrics.centering >= 84 && !issueId.startsWith('offset_') && issueId !== 'too_small') {
       pills.push({ text: `✓ 居中 ${metrics.centering}分`, tone: 'good' });

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'latte-coach-v9';
+const CACHE_NAME = 'latte-coach-v10';
 const RELATIVE_ASSETS = [
   './',
   './index.html',

@@ -66,22 +66,40 @@ function pickBestPraise(metrics, videoGoodPace = false) {
 }
 
 const ISSUE_SPECS = {
-  coarse_bubbles: {
-    badge: '奶泡偏厚起大泡',
+  dry_stiff: {
+    badge: '奶泡过于干硬',
     clip: 'fix_coarse_bubbles',
-    focus: '打奶泡听见轻柔“滋滋”声 2~3 秒就够，后面埋深蒸汽棒打漩涡，倒前在桌面轻磕两下消泡！',
+    focus: '前段进气缩短 1~2 秒，牛奶温度别超过 65°C，中后段保持漩涡打匀，避免厚泡发干推不动！',
     primaryTip: {
-      title: '表面有明显粗气泡，奶泡细腻度受影响',
-      detail: '这是进气偏多或打完没震泡摇匀导致的。蒸汽棒刚开时贴近液面轻轻进气 2~3 秒就行，随后稍微插深一点让牛奶高速打漩涡把大泡卷碎；出锅在桌面“咚咚”轻敲两下，摇匀到发亮像融化冰淇淋再倒。'
+      title: '奶泡过于干硬，发绵成团难以推开',
+      detail: '这是打发时进气过多或温度过高（>65°C），奶泡变干失去流动性，倒进咖啡后只会浮成一坨厚白难以与油脂融合。下次开蒸汽只在前段轻柔进气 1~2 秒，随后立刻埋深蒸汽棒高速打漩涡，手摸奶缸刚开始微烫（55~60°C）就关停，奶泡会像丝绒一样顺滑流动。'
+    }
+  },
+  stratified: {
+    badge: '奶泡分层前淡后白',
+    clip: 'fix_thin_blurry',
+    focus: '打奶全程保持稳定漩涡，打完立刻轻震并画圈摇匀，10~15 秒内趁匀倒出，避免前稀后白！',
+    primaryTip: {
+      title: '奶泡出现分层（前淡后白），花型前段偏淡、后段结块',
+      detail: '这是打完奶后静置太久或摇匀不够，热奶沉底、厚泡浮在上面，导致前半段倒出偏稀发灰、后半段突然倒出一坨厚白泡。下次打奶中后段持续保持漩涡融合，出锅轻敲排泡后立刻大力画圈摇至镜面光泽，10~15 秒内果断倒完。'
+    }
+  },
+  coarse_bubbles: {
+    badge: '表面有粗糙大气泡',
+    clip: 'fix_coarse_bubbles',
+    focus: '蒸汽棒尖端轻贴液面听细小“嘶嘶”声 1~2 秒就够，后面埋深打漩涡，倒前在桌面轻震消泡摇至镜面！',
+    primaryTip: {
+      title: '表面有明显粗气泡，图案边界易破碎断裂',
+      detail: '这是打发进气过猛或打完没震泡摇匀导致的。蒸汽棒刚开时喷嘴尖端轻贴液面、听细小温和的“嘶嘶”进气声 1~2 秒即可，随后微插深让牛奶高速打漩涡把大泡卷碎；出锅在桌面“咚咚”轻敲排泡，再画圈旋转至镜面反光再倒。'
     }
   },
   thin_blurry: {
-    badge: '奶泡偏稀边缘散',
+    badge: '奶泡太薄边缘发虚',
     clip: 'fix_thin_blurry',
-    focus: '开蒸汽时喷嘴贴近液面多进 2 秒空气，打好后多摇匀几圈再倒，花边立刻清晰立住！',
+    focus: '开蒸汽时喷嘴贴近液面多进 1~2 秒空气，打好后立刻画圈摇匀再倒，花型边缘马上清晰立住！',
     primaryTip: {
-      title: '奶泡偏稀发水，图案边缘模糊散开',
-      detail: '蒸汽棒埋得太深几乎没进气时，热奶多、绵密奶泡少，倒进咖啡容易化成一片雾白。下次开蒸汽先让喷嘴贴近液面听 3~4 秒细微进气声，倒奶前多摇晃奶缸防止奶泡和热奶分层。'
+      title: '奶泡太薄偏稀，图案线条发虚、容易摊开难定型',
+      detail: '蒸汽棒埋得太深进气不足时，热奶多、绵密奶泡少，倒进咖啡容易化成一片雾白、边界发糊。下次开蒸汽先让喷嘴轻贴液面听 2~3 秒细微进气声，打好后充分画圈摇匀再压低出图。'
     }
   },
   washed_out: {
@@ -254,12 +272,12 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
   const tips = [primaryTip];
 
   // Add targeted secondary nuance tips based on real CV detections
-  if (foamFeel === 'thick' && issueId !== 'coarse_bubbles') {
+  if (foamFeel === 'thick' && issueId !== 'coarse_bubbles' && issueId !== 'dry_stiff') {
     tips.push({
       title: '结合你的手感：奶泡偏厚怎么调',
       detail: '蒸汽进气时间减少 1~2 秒，牛奶温度别超过 60°C（手摸奶缸刚开始有点烫手就立刻关蒸汽）。'
     });
-  } else if (foamFeel === 'thin' && issueId !== 'thin_blurry') {
+  } else if (foamFeel === 'thin' && issueId !== 'thin_blurry' && issueId !== 'stratified') {
     tips.push({
       title: '结合你的手感：奶泡偏稀怎么调',
       detail: '刚开蒸汽时喷嘴贴近液面多听 2 秒轻柔进气声，倒奶前画圈摇匀再出图。'

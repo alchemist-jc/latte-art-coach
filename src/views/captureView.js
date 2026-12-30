@@ -141,7 +141,8 @@ export function renderCaptureView(container, ctx) {
       closeActionSheet();
       openLiveCameraModal({
         mode: 'photo',
-        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile)
+        onCapturePhoto: (srcOrFile) => runPhotoAnalysis(srcOrFile),
+        onFallbackDemo: () => runPhotoAnalysis('./samples/three-tulip.jpg')
       });
     });
   };
