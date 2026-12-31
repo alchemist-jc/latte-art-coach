@@ -1624,6 +1624,116 @@ function detectMacroBubblesAndRoughness(
     }
   }
 
+  // 3c) Circular-bowl small/medium crema bubble detector (1.5-3.0mm pinholes & medium bubbles in open crema)
+  // Requires a smooth uniform crema outer ring (std <= 11.5, rejecting tiger-stripe espresso streaks),
+  // 8/8 compass directions strictly brighter than the 3x3 dark bowl core, and strictly outside dilated softFoam!
+  const softFoamExcl = new Uint8Array(size * size);
+  for (let y = 4; y < size - 4; y++) {
+    for (let x = 4; x < size - 4; x++) {
+      if (!softFoam[y * size + x]) continue;
+      for (let oy = -4; oy <= 4; oy++) {
+        const rr = (y + oy) * size;
+        for (let ox = -4; ox <= 4; ox++) softFoamExcl[rr + x + ox] = 1;
+      }
+    }
+  }
+
+  const smallBubbleCands = [];
+  const tightBubbleCands = [];
+  const smallMaxR2 = (innerR * 0.86) * (innerR * 0.86);
+
+  for (let y = 10; y < size - 10; y++) {
+    const dy = y - half;
+    for (let x = 10; x < size - 10; x++) {
+      const dx = x - half;
+      if (dx * dx + dy * dy > smallMaxR2) continue;
+      const p = y * size + x;
+      if (!insideMask[p] || softFoamExcl[p]) continue;
+      const c = rawLums[p];
+      if (c > rawLums[p - 1] || c > rawLums[p + 1] || c > rawLums[p - size] || c > rawLums[p + size]) continue;
+
+      let s3 = 0;
+      const v3 = new Float32Array(9);
+      let idx3 = 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        const rr = (y + oy) * size;
+        for (let ox = -1; ox <= 1; ox++) {
+          const v = rawLums[rr + x + ox];
+          v3[idx3++] = v;
+          s3 += v;
+        }
+      }
+      const m3 = s3 / 9;
+
+      let bestTightDrop = 0;
+      let bestMedDrop = 0;
+      let bestPromo = null;
+
+      for (const rRing of [3.2, 4.5]) {
+        let sum = 0;
+        let mn = 255;
+        let mx = 0;
+        let ok = true;
+        const vals = new Float32Array(8);
+        for (let k = 0; k < 8; k++) {
+          const ox = Math.round(x + dirs8[k][0] * rRing);
+          const oy = Math.round(y + dirs8[k][1] * rRing);
+          const op = oy * size + ox;
+          if (!insideMask[op] || softFoam[op]) {
+            ok = false;
+            break;
+          }
+          const v = rawLums[op];
+          vals[k] = v;
+          sum += v;
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+        if (!ok) continue;
+        const mean = sum / 8;
+        let vSum = 0;
+        for (let k = 0; k < 8; k++) {
+          const d = vals[k] - mean;
+          vSum += d * d;
+        }
+        const std = Math.sqrt(vSum / 8);
+        if (std > 11.5 || mx - mn > 30) continue;
+
+        const m3Drop = (mean - m3) * texScaleComp;
+        const minM3Drop = (mn - m3) * texScaleComp;
+        const cDrop = (mean - c) * texScaleComp;
+        let d3 = 0;
+        for (let k = 0; k < 9; k++) {
+          if ((mean - v3[k]) * texScaleComp >= 11) d3++;
+        }
+        let dirDark = 0;
+        let dirDarkC = 0;
+        for (let k = 0; k < 8; k++) {
+          if ((vals[k] - m3) * texScaleComp >= 10) dirDark++;
+          if ((vals[k] - c) * texScaleComp >= 18) dirDarkC++;
+        }
+
+        if (dirDark === 8 && dirDarkC === 8 && d3 >= 6 && m3Drop >= 18 && minM3Drop >= 10 && cDrop >= 26) {
+          if (m3Drop > bestTightDrop) bestTightDrop = m3Drop;
+          // Distinct medium-large circular bowl crater on smooth uniform crema -> promote into macroBubbles
+          if (std <= 9.5 && m3Drop >= 40 && cDrop >= 48 && minM3Drop >= 20) {
+            const sc = 108 + (m3Drop - 38) * 1.4;
+            if (!bestPromo || sc > bestPromo.strength) {
+              bestPromo = { x, y, r: rRing <= 3.5 ? 2.6 : 3.2, strength: sc };
+            }
+          }
+        }
+        if (dirDark === 8 && dirDarkC >= 7 && d3 >= 5 && m3Drop >= 14 && minM3Drop >= 7 && cDrop >= 20 && std <= 9.5) {
+          if (m3Drop > bestMedDrop) bestMedDrop = m3Drop;
+        }
+      }
+
+      if (bestPromo) bubbleCandidates.push(bestPromo);
+      if (bestTightDrop > 0) tightBubbleCands.push({ x, y, sc: bestTightDrop });
+      if (bestMedDrop > 0) smallBubbleCands.push({ x, y, sc: bestMedDrop });
+    }
+  }
+
   bubbleCandidates.sort((a, b) => b.strength - a.strength);
   const macroBubbles = [];
   for (const cand of bubbleCandidates) {
@@ -1635,6 +1745,26 @@ function detectMacroBubblesAndRoughness(
       if (macroBubbles.length >= 20) break;
     }
   }
+
+  const nmsSmall = (cands, minDist = 7) => {
+    cands.sort((a, b) => b.sc - a.sc);
+    const out = [];
+    for (const c of cands) {
+      if (!out.some((b) => Math.hypot(b.x - c.x, b.y - c.y) < minDist)) {
+        out.push(c);
+      }
+    }
+    return out;
+  };
+  const cremaSmallBubbles = nmsSmall(smallBubbleCands, 7);
+  const cremaTightBubbles = nmsSmall(tightBubbleCands, 7);
+  // Count additional fine/small bubbles distinct from already-counted macroBubbles to avoid double-penalizing!
+  const distinctSmallBubbles = cremaSmallBubbles.filter(
+    (s) => !macroBubbles.some((m) => Math.hypot(m.x - s.x, m.y - s.y) < 9)
+  );
+  const distinctTightBubbles = cremaTightBubbles.filter(
+    (s) => !macroBubbles.some((m) => Math.hypot(m.x - s.x, m.y - s.y) < 9)
+  );
 
   let foamRoughness = 0;
   if (foamInteriorLums.length > 24) {
@@ -1650,11 +1780,19 @@ function detectMacroBubblesAndRoughness(
   }
 
   const foamPitPct = foamInteriorTotal > 20 ? (foamPitHits / foamInteriorTotal) * 100 : 0;
-  const bubbleScore = macroBubbles.length * 0.85 + foamPitPct * 0.4;
+  const cremaSmallBubbleCount = distinctSmallBubbles.length;
+  const cremaTightBubbleCount = distinctTightBubbles.length;
+  const bubbleScore =
+    macroBubbles.length * 0.85 +
+    foamPitPct * 0.4 +
+    Math.max(0, cremaSmallBubbleCount - 3) * 0.25;
 
   return {
     macroBubbles,
     macroBubbleCount: macroBubbles.length,
+    cremaSmallBubbleCount,
+    cremaTightBubbleCount,
+    totalCremaSmallCount: cremaSmallBubbles.length,
     foamPitPct,
     foamRoughness,
     bubbleScore,
@@ -2806,6 +2944,13 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     ? 11
     : Math.min(54, 24 + (sf.macroBubbleCount - 2) * 9.0);
   const pitPen = Math.max(0, sf.foamPitPct - 1.2) * 14;
+  const distinctTight = sf.cremaTightBubbleCount || 0;
+  const distinctSmall = sf.cremaSmallBubbleCount || 0;
+  // Penalize scattered 1.5-3mm small crema bubbles above the clean-espresso noise floor (tight <= 2, small <= 4)
+  const smallBubPen = Math.min(
+    28,
+    Math.max(0, distinctTight - 2) * 5.2 + Math.max(0, distinctSmall - 4) * 2.6
+  );
   const roughPen = Math.max(0, sf.foamRoughness - 8.6) * 3.4;
   const haloPen = Math.min(24, Math.max(0, sf.haloRatio - 0.21) * 60);
   const softEdgeTexPen = Math.max(0, 0.42 - sf.edgeSharpness) * 66;
@@ -2818,7 +2963,11 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
       ? clamp((56 - sf.effectiveContrastGap) / 14, 0, 1) * 20
       : 0;
   let textureScore = Math.round(
-    clamp(95 - macroBubPen - pitPen - roughPen - haloPen - softEdgeTexPen - dryTexPen - stratTexPen - wateryTexPen, 32, 96)
+    clamp(
+      95 - macroBubPen - pitPen - smallBubPen - roughPen - haloPen - softEdgeTexPen - dryTexPen - stratTexPen - wateryTexPen,
+      32,
+      96
+    )
   );
   if (options.foamFeel === 'thick') textureScore = Math.round(clamp(textureScore - 4, 32, 96));
   if (options.foamFeel === 'thin') textureScore = Math.round(clamp(textureScore - 5, 32, 96));
@@ -2927,6 +3076,8 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   let meritSilky = 0;
   if (
     sf.macroBubbleCount === 0 &&
+    distinctTight <= 2 &&
+    distinctSmall <= 4 &&
     sf.foamPitPct <= 0.65 &&
     sf.foamRoughness <= 9.2 &&
     sf.haloRatio <= 0.14 &&
@@ -2938,6 +3089,8 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     meritSilky = 3.5 * (smoothTerm * 0.55 + crispHaloTerm * 0.45);
   } else if (
     sf.macroBubbleCount <= 1 &&
+    distinctTight <= 2 &&
+    distinctSmall <= 4 &&
     sf.foamPitPct <= 0.80 &&
     sf.foamRoughness <= 9.0 &&
     sf.haloRatio <= 0.12 &&
@@ -4158,6 +4311,9 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     canvasLumStd: sharpCanvas.canvasLumStd,
     paleSwirlRatio: sharpCanvas.paleSwirlRatio,
     macroBubbleCount: bubbleRes.macroBubbleCount,
+    cremaSmallBubbleCount: bubbleRes.cremaSmallBubbleCount,
+    cremaTightBubbleCount: bubbleRes.cremaTightBubbleCount,
+    totalCremaSmallCount: bubbleRes.totalCremaSmallCount,
     foamPitPct: Number(bubbleRes.foamPitPct.toFixed(2)),
     foamRoughness: Number(bubbleRes.foamRoughness.toFixed(2)),
     tailSeverity: tailRes.tailSeverity,
@@ -4249,6 +4405,8 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     fillRatio: Number(fillRatio.toFixed(3)),
     bubbleScore: Number(bubbleRes.bubbleScore.toFixed(2)),
     macroBubbleCount: bubbleRes.macroBubbleCount,
+    cremaSmallBubbleCount: bubbleRes.cremaSmallBubbleCount,
+    totalCremaSmallCount: bubbleRes.totalCremaSmallCount,
     macroBubblePoints,
     haloRatio: Number(haloRatio.toFixed(2)),
     dryClumpScore,

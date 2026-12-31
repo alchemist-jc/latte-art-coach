@@ -318,13 +318,20 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
       title: '结合你的手感：奶泡偏稀怎么调',
       detail: '刚开蒸汽时喷嘴贴近液面多听 2 秒轻柔进气声，倒奶前画圈摇匀再出图。'
     });
-  } else if ((geometry.macroBubbleCount || 0) >= 1 && issueId !== 'coarse_bubbles') {
+  } else if (
+    ((geometry.macroBubbleCount || 0) >= 1 || (geometry.totalCremaSmallCount || 0) >= 6) &&
+    issueId !== 'coarse_bubbles'
+  ) {
+    const smCnt = geometry.totalCremaSmallCount || 0;
+    const mbCnt = geometry.macroBubbleCount || 0;
     tips.push({
       title:
-        geometry.macroBubbleCount >= 2
-          ? `顺带消掉表面 ${geometry.macroBubbleCount} 颗明显小气泡`
+        smCnt >= 6
+          ? `顺带消掉油脂表面约 ${smCnt} 颗明显小气泡`
+          : mbCnt >= 2
+          ? `顺带消掉表面 ${mbCnt} 颗明显小气泡`
           : '顺带消掉表面 1 颗明显大气泡',
-      detail: '油脂周围还能看到孤立大气泡，出图前把奶缸在桌面轻轻磕两下、画圈摇匀，成品表面会更像丝绸。'
+      detail: '油脂周围还能看到明显小气泡，出图前把奶缸在桌面轻轻磕两下、画圈摇匀至镜面反光，奶泡细腻度马上拉高。'
     });
   } else if ((geometry.tailSeverity || 0) >= 0.44 && issueId !== 'heavy_tail' && pat.id !== 'solid') {
     tips.push({
