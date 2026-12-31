@@ -1411,7 +1411,8 @@ function detectMacroBubblesAndRoughness(
           if (ov < outMin) outMin = ov;
           outValid++;
         }
-        if (outValid < 8 || outPat > 0) continue;
+        if (outValid < 8 || outPat > 2) continue;
+        if (outPat > 0 && rad > 4.0) continue;
 
         const outMean = outSum / 8;
         let varSum = 0;
@@ -1423,7 +1424,25 @@ function detectMacroBubblesAndRoughness(
         let effOutMean = outMean;
         let effOutMin = outMin;
         let isClusteredCrema = false;
-        if (outStd > 26) {
+        if (outPat > 0) {
+          // Bubble sits near a foam boundary: evaluate outer background strictly on the >=6 open-crema ring samples
+          // (rejects crevices between two petals because crevices open into dark crema along the gap axis!)
+          const openVals = [];
+          for (let k = 0; k < 8; k++) {
+            const ox = Math.round(x + dirs8[k][0] * outerRad);
+            const oy = Math.round(y + dirs8[k][1] * outerRad);
+            if (!majorFoam[oy * size + ox]) openVals.push(outVals[k]);
+          }
+          if (openVals.length < 6) continue;
+          let oSum = 0;
+          let oMin = 255;
+          for (let k = 0; k < openVals.length; k++) {
+            oSum += openVals[k];
+            if (openVals[k] < oMin) oMin = openVals[k];
+          }
+          effOutMean = oSum / openVals.length;
+          effOutMin = oMin;
+        } else if (outStd > 26) {
           // In densely bubbly crema, 1-2 of the 8 outer ring samples may dip into a neighboring dark bubble!
           // Check the upper 6 ring pixels: if they sit uniformly on crema (NOT a bright petal halo), allow clustered domes/pits!
           const sOut = [...outVals].sort((a, b) => a - b);
@@ -1490,9 +1509,11 @@ function detectMacroBubblesAndRoughness(
         const meanDrop = (effOutMean - sumIn / totalIn) * texScaleComp;
 
         // Type A: Glossy coffee bubble dome = compact specular glint (<= 34% area) + deep dark crescent shadow!
+        // Require outPat === 0 so adjacent white foam petals never mimic a specular glint.
         const glintMin = isClusteredCrema ? 24 : 22;
         const shadowMin = isClusteredCrema ? 32 : 30;
         if (
+          outPat === 0 &&
           (maxIn - effOutMean) * resComp >= glintMin &&
           brightFrac > 0 &&
           brightFrac <= 0.34 &&
@@ -1512,11 +1533,35 @@ function detectMacroBubblesAndRoughness(
         const pitMeanMin = isClusteredCrema ? 28 : 25;
         if (rad <= 6.5 && (effOutMin - minIn) * texScaleComp >= pitDropMin && meanDrop >= pitMeanMin && darkFrac >= 0.34) {
           let dirDark = 0;
+          let openDirDark = 0;
+          let openDirCnt = 0;
           for (let k = 0; k < 8; k++) {
-            if ((outVals[k] - rawLums[p]) * texScaleComp >= 24) dirDark++;
+            const isDark = (outVals[k] - rawLums[p]) * texScaleComp >= 24;
+            if (isDark) dirDark++;
+            if (outPat > 0) {
+              const ox = Math.round(x + dirs8[k][0] * outerRad);
+              const oy = Math.round(y + dirs8[k][1] * outerRad);
+              if (!majorFoam[oy * size + ox]) {
+                openDirCnt++;
+                if (isDark) openDirDark++;
+              }
+            }
           }
-          if (dirDark >= minDirDark) {
-            const sc = meanDrop * 1.45 + (effOutMin - minIn) * texScaleComp * 0.6;
+          const nearFoamOk = outPat === 0 || (openDirCnt >= 6 && openDirDark === openDirCnt);
+          if (dirDark >= minDirDark && nearFoamOk) {
+            let sc = meanDrop * 1.45 + (effOutMin - minIn) * texScaleComp * 0.6;
+            // Solid 8/8 dark circular burst crater under indoor lighting (deep uniform hole, zero bright interior)
+            if (
+              rad <= 4.0 &&
+              dirDark === 8 &&
+              darkFrac >= 0.70 &&
+              meanDrop >= 34 &&
+              (effOutMin - minIn) * texScaleComp >= 34 &&
+              maxIn <= effOutMean - 14 &&
+              minIn <= cremaMedian - 22
+            ) {
+              sc = Math.max(sc, 108 + (meanDrop - 34) * 1.2);
+            }
             if (sc > bestStrength) {
               bestStrength = sc;
               bestRad = rad;
@@ -1823,7 +1868,7 @@ function measureEdgeSharpnessAndCanvas(
   const edgeNormR2 = (innerR * 0.84) * (innerR * 0.84);
   let sharpSum = 0;
   let sharpCnt = 0;
-  const gradScale = Math.max(45, lumGap);
+  const gradScale = Math.max(66, lumGap);
 
   for (let y = 3; y < size - 3; y++) {
     const dy = y - half;
@@ -1844,16 +1889,22 @@ function measureEdgeSharpnessAndCanvas(
   const rawSharp = sharpCnt > 16 ? sharpSum / sharpCnt : 0.35;
   const edgeSharpness = clamp((rawSharp - 0.24) / 0.42, 0, 1);
 
-  // Exclude 8px envelope around white pattern (foamMask) so crisp outer wrap contours stay excluded
-  // while desaturated milky washout swirls in open crema ARE detected!
+  // Exclude 8px envelope around white pattern (foamMask) for hard washout,
+  // and 8px around (foamMask || softFoam) for relative milky-crema swirl streaks so lacy rosetta/tulip wrap fringes
+  // NEVER get miscounted as dirty crema!
   const excl = new Uint8Array(size * size);
+  const exclSoft = new Uint8Array(size * size);
   for (let y = 8; y < size - 8; y += 2) {
     for (let x = 8; x < size - 8; x += 2) {
-      if (!foamMask[y * size + x]) continue;
+      const p0 = y * size + x;
+      const isHard = foamMask[p0];
+      const isSoft = isHard || (softFoam && softFoam[p0]);
+      if (!isSoft) continue;
       for (let oy = -8; oy <= 8; oy += 2) {
         const rr = (y + oy) * size;
         for (let ox = -8; ox <= 8; ox += 2) {
-          excl[rr + x + ox] = 1;
+          if (isHard) excl[rr + x + ox] = 1;
+          exclSoft[rr + x + ox] = 1;
         }
       }
     }
@@ -1863,6 +1914,8 @@ function measureEdgeSharpnessAndCanvas(
   let paleSqSum = 0;
   let paleSwirlHits = 0;
   let brightSplashHits = 0;
+  const openRawLums = [];
+  const openSats = [];
   const bgMaxR2 = (innerR * 0.84) * (innerR * 0.84);
 
   for (let y = 4; y < size - 4; y += 2) {
@@ -1875,6 +1928,10 @@ function measureEdgeSharpnessAndCanvas(
       const lum = lums[p];
       const sat = hsvSats[p];
       bgCount++;
+      if (!exclSoft[p]) {
+        openRawLums.push(rawLums[p]);
+        openSats.push(sat);
+      }
       // Only penalize genuinely DESATURATED milky washout (sat <= 0.27), NEVER rich warm golden crema highlights!
       const milkySatCap = Math.min(0.27, cremaSatMedian * 0.58);
       const desatFactor = clamp((milkySatCap + 0.06 - sat) / 0.14, 0, 1);
@@ -1889,8 +1946,27 @@ function measureEdgeSharpnessAndCanvas(
     }
   }
 
+  // Relative milky-crema swirl streak detector on strictly open crema (outside softFoam + 8px):
+  // captures pale tan/beige marble streaks (sat 0.28..0.43) in diluted crema bases (cremaSatMedian < 0.56).
+  let relSwirlRatio = 0;
+  const openCnt = openRawLums.length;
+  if (openCnt >= 55 && cremaSatMedian < 0.56) {
+    const sL = [...openRawLums].sort((a, b) => a - b);
+    const sS = [...openSats].sort((a, b) => a - b);
+    const bgMedL = sL[Math.floor(openCnt * 0.5)];
+    const bgP75S = sS[Math.floor(openCnt * 0.75)];
+    let relSwirlHits = 0;
+    for (let i = 0; i < openCnt; i++) {
+      if (openRawLums[i] > bgMedL + 9 && openSats[i] < bgP75S - 0.12 && openSats[i] < 0.43) {
+        relSwirlHits++;
+      }
+    }
+    relSwirlRatio = relSwirlHits / openCnt;
+  }
+
   const paleCanvasRms = bgCount >= 55 ? Math.sqrt(paleSqSum / bgCount) : 5;
-  const paleSwirlRatio = bgCount >= 55 ? paleSwirlHits / bgCount : 0;
+  const hardSwirlRatio = bgCount >= 55 ? paleSwirlHits / bgCount : 0;
+  const paleSwirlRatio = Math.max(hardSwirlRatio, relSwirlRatio);
   const brightSplashRatio = bgCount >= 55 ? brightSplashHits / bgCount : 0;
   // Also reflect globally pale/milky low-saturation crema base (washed-out fusion)
   const globalWashPen =
@@ -1900,7 +1976,8 @@ function measureEdgeSharpnessAndCanvas(
   const canvasCleanliness = clamp(
     1 -
       Math.max(0, paleCanvasRms - 9) / 24 -
-      Math.max(0, paleSwirlRatio - 0.05) * 2.2 -
+      Math.max(0, hardSwirlRatio - 0.05) * 2.2 -
+      Math.max(0, relSwirlRatio - 0.06) * 2.4 -
       Math.max(0, brightSplashRatio - 0.02) * 3.0 -
       globalWashPen,
     0,
@@ -2672,6 +2749,9 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   else if (sf.fillRatio < 0.10) sizePenalty = (0.10 - sf.fillRatio) * 340;
   else if (sf.fillRatio < 0.16) sizePenalty = (0.16 - sf.fillRatio) * 145;
   else if (sf.fillRatio > 0.62) sizePenalty = (sf.fillRatio - 0.62) * 110;
+  if (pattern === 'heart' && sf.fillRatio >= 0.10 && sf.fillRatio < 0.20) {
+    sizePenalty += (0.20 - sf.fillRatio) * 115;
+  }
   const centeringScore = Math.round(
     clamp(96 - Math.max(0, sf.radialOffset - 0.045) * 145 - sizePenalty, 30, 96)
   );
@@ -2695,7 +2775,10 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     pattern === 'heart' && sf.upperLobeBalance != null ? Math.max(0, 0.92 - sf.upperLobeBalance) * 115 : 0;
   const symTailPen = pattern !== 'solid' ? sf.tailSeverity * 8 : 0;
   const drySymPen = dryClumpScore >= 0.50 ? (dryClumpScore - 0.35) * 32 : 0;
-  const symmetryScore = Math.round(clamp(hasVisibleArt ? symBase - axisPen - lobePen - symTailPen - drySymPen : 38, 34, 96));
+  const tornHeartSymPen = pattern === 'heart' && sf.topCleftDepth > 0.265 ? Math.min(18, (sf.topCleftDepth - 0.265) * 125) : 0;
+  const symmetryScore = Math.round(
+    clamp(hasVisibleArt ? symBase - axisPen - lobePen - symTailPen - drySymPen - tornHeartSymPen : 38, 34, 96)
+  );
 
   // 3. Contrast & Crema Canvas Cleanliness (黑白对比与底色洁净)
   const isPaleWashedCrema = sf.cremaSatMedian < 0.39;
@@ -2704,7 +2787,8 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   const palePen =
     (isPaleWashedCrema ? Math.max(0, sf.cremaMedian - 150) * 1.05 : Math.max(0, sf.cremaMedian - 188) * 0.32) +
     Math.max(0, effectiveOuterLeak - 0.035) * 165;
-  const dirtyCanvasPen = Math.max(0, 0.86 - sf.canvasCleanliness) * 30 + Math.max(0, sf.paleSwirlRatio - 0.05) * 52;
+  const rawDirtyPen = Math.max(0, 0.86 - sf.canvasCleanliness) * 30 + Math.max(0, sf.paleSwirlRatio - 0.055) * 52;
+  const dirtyCanvasPen = stratifiedScore >= 0.45 ? rawDirtyPen * 0.40 : rawDirtyPen;
   const fuzzyContrastPen = Math.min(24, Math.max(0, sf.haloRatio - 0.22) * 66) + Math.max(0, 0.38 - sf.edgeSharpness) * 56;
   const stratContrastPen = stratifiedScore >= 0.45 ? (stratifiedScore - 0.35) * 14 : 0;
   const rawContrast = 48 + clamp(sf.effectiveContrastGap / 85, 0, 1.08) * 46;
@@ -2777,6 +2861,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     } else if (pattern === 'heart') {
       if (sf.topCleftDepth < 0.03) anatomyPenalty += 14;
       else if (sf.topCleftDepth < 0.055) anatomyPenalty += 5;
+      else if (sf.topCleftDepth > 0.265) anatomyPenalty += Math.min(24, (sf.topCleftDepth - 0.265) * 210);
       if (sf.tipTaperRatio > 0.62) anatomyPenalty += 12;
       if (sf.radialRipple > 0.11) anatomyPenalty += (sf.radialRipple - 0.10) * 140;
       if (sf.upperLobeBalance != null && sf.upperLobeBalance < 0.90) anatomyPenalty += (0.90 - sf.upperLobeBalance) * 85;
@@ -2818,6 +2903,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   if (sf.macroBubbleCount >= 4) severeDefectPen += Math.min(7.5, 3.5 + (sf.macroBubbleCount - 4) * 1.1);
   if (sf.canvasCleanliness < 0.55) severeDefectPen += (0.55 - sf.canvasCleanliness) * 12;
   if (dryClumpScore >= 0.55) severeDefectPen += (dryClumpScore - 0.45) * 14;
+  if (pattern === 'heart' && sf.topCleftDepth >= 0.29) severeDefectPen += Math.min(7, (sf.topCleftDepth - 0.27) * 60);
 
   // Mild floor lift for readable thin/watery pours (prevents quadruple-penalizing halo down to 44 when pattern is readable!)
   let rawExec = weightedAvg * 0.77 + minDim * 0.23 - severeDefectPen;
@@ -2866,7 +2952,13 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
 
   // 2) Razor-Sharp Foam-to-Crema Edge (轮廓边缘锐利: 0..3.5 pts)
   let meritEdge = 0;
-  if (sf.edgeSharpness >= 0.52 && sf.haloRatio <= 0.16 && sf.macroBubbleCount <= 1 && sf.tailSeverity < 0.35) {
+  if (
+    sf.edgeSharpness >= 0.52 &&
+    sf.haloRatio <= 0.16 &&
+    sf.effectiveContrastGap >= 60 &&
+    sf.macroBubbleCount <= 1 &&
+    sf.tailSeverity < 0.35
+  ) {
     const shTerm = clamp((sf.edgeSharpness - 0.50) / 0.35, 0, 1);
     const hlTerm = clamp((0.16 - sf.haloRatio) / 0.10, 0.2, 1);
     meritEdge = 3.5 * (shTerm * 0.72 + hlTerm * 0.28);
@@ -2881,7 +2973,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     sf.effectiveContrastGap >= 74 &&
     sf.cremaSatMedian >= 0.47 &&
     sf.canvasCleanliness >= 0.88 &&
-    sf.paleSwirlRatio <= 0.04 &&
+    sf.paleSwirlRatio <= 0.052 &&
     effectiveOuterLeak <= 0.045
   ) {
     const gapTerm = clamp((sf.effectiveContrastGap - 72) / 22, 0.15, 1);
@@ -2939,14 +3031,22 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
       meritCraft = 4.5 * (ribTerm * 0.42 + energyTerm * 0.33 + sepTerm * 0.25) * tailClean;
       craftLabel = '细腻对称树叶纹';
     } else if (pattern === 'heart') {
-      const cleftTerm = clamp((sf.topCleftDepth - 0.055) / 0.065, 0, 1);
+      // Optimal classic heart cleft is 0.12..0.25; deeply torn/split tops (>0.265) cannot earn heart craft merit!
+      const cleftTerm =
+        sf.topCleftDepth > 0.26
+          ? clamp((0.31 - sf.topCleftDepth) / 0.05, 0, 1)
+          : clamp((sf.topCleftDepth - 0.055) / 0.065, 0, 1);
       const lobeTerm = sf.upperLobeBalance != null ? clamp((sf.upperLobeBalance - 0.90) / 0.07, 0, 1) : 0.6;
       const tipTerm = clamp((0.52 - sf.tipTaperRatio) / 0.24, 0.2, 1);
-      const sizeTerm = clamp((sf.fillRatio - 0.17) / 0.10, 0.2, 1);
+      const sizeTerm = clamp((sf.fillRatio - 0.18) / 0.10, 0.1, 1);
       const cleanContour = clamp((0.095 - sf.radialRipple) / 0.055, 0.25, 1);
       const tailClean = sf.tailSeverity < 0.30 ? 1 : 0.3;
+      const intactTopScale = sf.topCleftDepth >= 0.29 ? 0.25 : 1.0;
       meritCraft =
-        4.2 * (cleftTerm * 0.30 + lobeTerm * 0.22 + tipTerm * 0.18 + sizeTerm * 0.15 + cleanContour * 0.15) * tailClean;
+        4.2 *
+        (cleftTerm * 0.30 + lobeTerm * 0.22 + tipTerm * 0.18 + sizeTerm * 0.15 + cleanContour * 0.15) *
+        tailClean *
+        intactTopScale;
       craftLabel = '饱满精致心形';
     } else if (pattern === 'solid') {
       // Level-1 Monk's Head caps craft at +1.4 so a plain white circle earns ~84-87 (Strong Amateur), never 96!
@@ -2975,12 +3075,17 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     sf.haloRatio >= 0.32 ||
     (sf.effectiveContrastGap < 56 && sf.edgeSharpness < 0.42 && sf.cremaSatMedian < 0.44) ||
     (sf.effectiveContrastGap < 56 && sf.cremaMedian >= 156 && isPaleWashedCrema);
+  const hasTornHeart = pattern === 'heart' && sf.topCleftDepth >= 0.29;
   const hasTailDefect = pattern !== 'solid' && sf.tailSeverity >= 0.45;
   const hasGeometryDefect =
-    Math.abs(sf.offRightPattern) >= 0.12 || Math.abs(sf.offDownPattern) >= 0.16 || symmetryScore < 76;
+    Math.abs(sf.offRightPattern) >= 0.12 ||
+    Math.abs(sf.offDownPattern) >= 0.16 ||
+    symmetryScore < 76 ||
+    (contrastScore < 74 && (sf.canvasCleanliness < 0.84 || sf.paleSwirlRatio >= 0.10));
 
   let defectGate = 1.0;
   if (hasSevereDefect) defectGate = 0.0;
+  else if (hasTornHeart) defectGate = 0.15;
   else if (hasModerateFoamDefect) defectGate = 0.22;
   else if (hasTailDefect) defectGate = 0.32;
   else if (hasGeometryDefect) defectGate = 0.62;
@@ -3032,9 +3137,9 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     issueId = 'too_small';
   } else if (pattern !== 'solid' && sf.tailSeverity >= 0.45) {
     issueId = 'heavy_tail';
-  } else if (contrastScore < 78 && (sf.canvasCleanliness < 0.56 || sf.paleSwirlRatio >= 0.18)) {
+  } else if (contrastScore < 76 && (sf.canvasCleanliness < 0.64 || sf.paleSwirlRatio >= 0.14)) {
     issueId = 'dirty_canvas';
-  } else if (definitionScore < 68 && anatomyPenalty >= 12) {
+  } else if ((definitionScore < 68 && anatomyPenalty >= 12) || (hasTornHeart && definitionScore < 78)) {
     issueId = 'collapsed_shape';
   } else if (
     Math.abs(sf.offRightPattern) >= 0.12 &&

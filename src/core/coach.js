@@ -215,6 +215,9 @@ export function getIssueBadgeLabel(issueId, geometry = {}) {
   if (issueId === 'heavy_tail' && geometry.hasDripDot) {
     return '收尾拖长尾带滴点';
   }
+  if (issueId === 'collapsed_shape' && (geometry.scoreFeatures?.topCleftDepth || 0) >= 0.28) {
+    return '心形顶部裂口偏深';
+  }
   return ISSUE_SPECS[issueId]?.badge || '居中稳准';
 }
 
@@ -235,6 +238,7 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
 
   let nextCupFocus = spec.focus;
   const earnedMeritIds = new Set((geometry.positiveMerits || []).map((pm) => pm.id));
+  const isTornHeart = pat.id === 'heart' && (geometry.scoreFeatures?.topCleftDepth || 0) >= 0.28;
   if (issueId === 'great_next') {
     if (pat.id === 'solid') {
       nextCupFocus =
@@ -254,6 +258,8 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
     } else if (pat.id === 'heart') {
       nextCupFocus = '大爱心已经达到咖啡馆水准啦！下一杯可以试试出白时轻推叠层，挑战三层立体郁金香！';
     }
+  } else if (issueId === 'collapsed_shape' && isTornHeart) {
+    nextCupFocus = '出白推圆大爱心后再抬高奶缸 4~5 厘米用细水流轻柔拉断，别把顶部劈得太深，心形马上饱满圆润！';
   } else if (issueId === 'collapsed_shape' && pat.id === 'tulip') {
     nextCupFocus = '郁金香推完第一层轻停半秒再往回退半厘米叠下一层，最后抬高缸嘴细流穿过，层次就不会糊在一起！';
   } else if (issueId === 'collapsed_shape' && pat.id === 'solid') {
@@ -282,6 +288,11 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
       title: '收尾拖出细长白尾，并在杯沿附近留下滴点',
       detail: spec.primaryTip.detail
     };
+  } else if (issueId === 'collapsed_shape' && isTornHeart) {
+    primaryTip = {
+      title: '大爱心顶部裂口偏深，花瓣像被劈开两半不够饱满',
+      detail: '收尾时奶缸抬得不够高或水流偏大，容易从正中把心形顶部冲裂；同时占比略小会显得不够舒展。下次融合到六分满尽早贴近液面撑大白圆，收尾前先把奶缸抬高 4~5 厘米收成细线再轻轻向前拉断，心形立刻圆润饱满。'
+    };
   } else if (issueId === 'collapsed_shape' && pat.id === 'tulip') {
     primaryTip = {
       title: '郁金香层间粘连或顶部花苞收塌',
@@ -307,10 +318,13 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
       title: '结合你的手感：奶泡偏稀怎么调',
       detail: '刚开蒸汽时喷嘴贴近液面多听 2 秒轻柔进气声，倒奶前画圈摇匀再出图。'
     });
-  } else if ((geometry.macroBubbleCount || 0) >= 2 && issueId !== 'coarse_bubbles') {
+  } else if ((geometry.macroBubbleCount || 0) >= 1 && issueId !== 'coarse_bubbles') {
     tips.push({
-      title: `顺带消掉表面 ${geometry.macroBubbleCount} 颗明显小气泡`,
-      detail: '油脂周围还能看到几颗零星气泡，出图前把奶缸在桌面轻轻磕两下、摇匀，成品表面会更像丝绸。'
+      title:
+        geometry.macroBubbleCount >= 2
+          ? `顺带消掉表面 ${geometry.macroBubbleCount} 颗明显小气泡`
+          : '顺带消掉表面 1 颗明显大气泡',
+      detail: '油脂周围还能看到孤立大气泡，出图前把奶缸在桌面轻轻磕两下、画圈摇匀，成品表面会更像丝绸。'
     });
   } else if ((geometry.tailSeverity || 0) >= 0.44 && issueId !== 'heavy_tail' && pat.id !== 'solid') {
     tips.push({
