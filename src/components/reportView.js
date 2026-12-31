@@ -82,7 +82,7 @@ export function mountReportView(container, options) {
   const radius = 46;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - Math.min(100, Math.max(0, metrics.total)) / 100);
-  const ringColor = metrics.total >= 88 ? '#386B4A' : metrics.total >= 72 ? '#B87A24' : '#A84B28';
+  const ringColor = metrics.total >= 90 ? '#386B4A' : metrics.total >= 80 ? '#B87A24' : '#A84B28';
   const deltaVsAvg = avgBaseline ? metrics.total - avgBaseline : null;
 
   let showOverlay = true;
@@ -359,6 +359,38 @@ export function mountReportView(container, options) {
                 </button>
               </div>
             </div>
+
+            ${
+              metrics.baseScore != null
+                ? (() => {
+                    const merits = geometry?.positiveMerits || [];
+                    const posPts = Number(metrics.positiveBonus || 0);
+                    return `
+            <div class="positive-merits-box" id="positive-merits-card">
+              <div class="positive-merits-head">
+                <span class="positive-merits-title">✨ 正向工艺加分</span>
+                <span class="positive-merits-formula">基础执行 ${metrics.baseScore} 分 ${posPts > 0 ? `+ 正向工艺 +${posPts.toFixed(1)} 分` : '（未解锁正向加分）'}</span>
+              </div>
+              ${
+                merits.length
+                  ? `<div class="merit-pills-row">
+                      ${merits
+                        .map(
+                          (pm) =>
+                            `<span class="merit-pill"><span>✦ ${escapeHtml(pm.label)}</span><span class="merit-pill-pts">+${pm.pts}</span></span>`
+                        )
+                        .join('')}
+                    </div>`
+                  : `<p class="merit-empty-hint">${
+                      metrics.total >= 70
+                        ? '基础已无明显硬伤，冲刺丝滑零泡镜面、锐利花边或立体多层花型即可跨入 80+ / 90+ 咖啡馆水准！'
+                        : '先解决下方最关键的 1 个问题，即可解锁 80+ 业余高手与 90+ 咖啡馆正向加分项。'
+                    }</p>`
+              }
+            </div>`;
+                  })()
+                : ''
+            }
 
             <div class="metric-list">
               ${metricCards

@@ -1723,11 +1723,11 @@ function detectDraggedTailCorridor(
         flankWhiteFrac < 0.26 &&
         widthNorm <= 0.24;
 
-      // High-purity detached milk drip bead strictly inside the outer coffee meniscus (yf ∈ [0.82, 0.88], NOT rim glare or clean heart tip!)
+      // High-purity detached milk drip bead strictly inside the outer coffee meniscus (yf ∈ [0.82, 0.855], NOT rim glare or clean tulip stem tip!)
       const isPureBead =
         isTailRow &&
         yf >= 0.82 &&
-        yf <= 0.88 &&
+        yf <= 0.855 &&
         corrMaxLum >= Math.max(198, foamThreshold - 4) &&
         widthNorm <= 0.16;
 
@@ -1740,7 +1740,7 @@ function detectDraggedTailCorridor(
     }
 
     // TRUE detached drip dot: MUST have a genuine >= 2-row (0.04 R) contiguous DARK CREMA gap
-    // immediately preceding a crisp white milk bead near the outer rim (yf ∈ [0.82, 0.88])!
+    // immediately preceding a crisp white milk bead near the outer rim (yf ∈ [0.82, 0.855])!
     let hasDripDot = false;
     let seenPatternWhite = false;
     let gapRows = 0;
@@ -1748,7 +1748,7 @@ function detectDraggedTailCorridor(
       if (rowData[i].hasWhite && !rowData[i].pureBead) {
         if (rowData[i].yf <= 0.80) seenPatternWhite = true;
         gapRows = 0;
-      } else if (seenPatternWhite && !rowData[i].hasWhite && rowData[i].yf >= 0.64 && rowData[i].yf <= 0.86) {
+      } else if (seenPatternWhite && !rowData[i].hasWhite && rowData[i].yf >= 0.64 && rowData[i].yf <= 0.82) {
         gapRows++;
       } else if (gapRows >= 2 && rowData[i].pureBead) {
         hasDripDot = true;
@@ -2804,7 +2804,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   defScore -= Math.max(0, anatomyPenalty);
   const definitionScore = Math.round(clamp(defScore, 30, 96));
 
-  // Composite Total Score (WLAC/SCA weighted + weak-link anchor, honest defect discipline)
+  // Composite Raw Execution Score (5-dim WLAC/SCA weighted + weak-link anchor)
   const weightedAvg =
     definitionScore * 0.27 +
     symmetryScore * 0.21 +
@@ -2820,7 +2820,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
   if (dryClumpScore >= 0.55) severeDefectPen += (dryClumpScore - 0.45) * 14;
 
   // Mild floor lift for readable thin/watery pours (prevents quadruple-penalizing halo down to 44 when pattern is readable!)
-  let totalRaw = weightedAvg * 0.77 + minDim * 0.23 - severeDefectPen;
+  let rawExec = weightedAvg * 0.77 + minDim * 0.23 - severeDefectPen;
   if (
     pattern !== 'solid' &&
     sf.effectiveContrastGap < 62 &&
@@ -2829,9 +2829,174 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     dryClumpScore < 0.35 &&
     sf.fillRatio >= 0.10
   ) {
-    totalRaw = Math.max(totalRaw, 54 + clamp((symmetryScore - 45) / 50, 0, 1) * 7);
+    rawExec = Math.max(rawExec, 54 + clamp((symmetryScore - 45) / 50, 0, 1) * 7);
   }
-  const totalScore = Math.round(clamp(totalRaw, 34, 96));
+
+  // --- DUAL-TRACK POSITIVE BARISTA MERIT INDICATORS (正向加分指标: 0..18 pts) ---
+  // Avoiding defects alone only reaches the defect-free base ceiling (~79 = "无明显硬伤 · 稳步合格").
+  // Reaching 80+ (业余高手) and 90+ (咖啡馆水准) must be actively earned via observable craft merits!
+  const positiveMerits = [];
+
+  // 1) Silky Gloss Microfoam (丝滑镜面微奶泡: 0..3.5 pts)
+  let meritSilky = 0;
+  if (
+    sf.macroBubbleCount === 0 &&
+    sf.foamPitPct <= 0.65 &&
+    sf.foamRoughness <= 9.2 &&
+    sf.haloRatio <= 0.14 &&
+    dryClumpScore < 0.25 &&
+    stratifiedScore < 0.30
+  ) {
+    const smoothTerm = clamp((9.2 - sf.foamRoughness) / 1.8, 0.2, 1);
+    const crispHaloTerm = clamp((0.14 - sf.haloRatio) / 0.08, 0.2, 1);
+    meritSilky = 3.5 * (smoothTerm * 0.55 + crispHaloTerm * 0.45);
+  } else if (
+    sf.macroBubbleCount <= 1 &&
+    sf.foamPitPct <= 0.80 &&
+    sf.foamRoughness <= 9.0 &&
+    sf.haloRatio <= 0.12 &&
+    dryClumpScore < 0.25 &&
+    stratifiedScore < 0.30
+  ) {
+    meritSilky = 1.6 * clamp((9.0 - sf.foamRoughness) / 1.6, 0.25, 1);
+  }
+  if (meritSilky >= 2.1) {
+    positiveMerits.push({ id: 'silky_gloss', label: '丝滑镜面奶泡', pts: Number(meritSilky.toFixed(1)) });
+  }
+
+  // 2) Razor-Sharp Foam-to-Crema Edge (轮廓边缘锐利: 0..3.5 pts)
+  let meritEdge = 0;
+  if (sf.edgeSharpness >= 0.52 && sf.haloRatio <= 0.16 && sf.macroBubbleCount <= 1 && sf.tailSeverity < 0.35) {
+    const shTerm = clamp((sf.edgeSharpness - 0.50) / 0.35, 0, 1);
+    const hlTerm = clamp((0.16 - sf.haloRatio) / 0.10, 0.2, 1);
+    meritEdge = 3.5 * (shTerm * 0.72 + hlTerm * 0.28);
+  }
+  if (meritEdge >= 2.1) {
+    positiveMerits.push({ id: 'razor_edge', label: '轮廓边缘锐利', pts: Number(meritEdge.toFixed(1)) });
+  }
+
+  // 3) Rich High-Contrast Clean Crema Canvas (高反差焦糖底色: 0..3.0 pts)
+  let meritCanvas = 0;
+  if (
+    sf.effectiveContrastGap >= 74 &&
+    sf.cremaSatMedian >= 0.47 &&
+    sf.canvasCleanliness >= 0.88 &&
+    sf.paleSwirlRatio <= 0.04 &&
+    effectiveOuterLeak <= 0.045
+  ) {
+    const gapTerm = clamp((sf.effectiveContrastGap - 72) / 22, 0.15, 1);
+    const satTerm = clamp((sf.cremaSatMedian - 0.46) / 0.11, 0.2, 1);
+    const cleanTerm = clamp((sf.canvasCleanliness - 0.85) / 0.13, 0.2, 1);
+    meritCanvas = 3.0 * (gapTerm * 0.45 + satTerm * 0.30 + cleanTerm * 0.25);
+  }
+  if (meritCanvas >= 1.8) {
+    positiveMerits.push({ id: 'rich_canvas', label: '高反差焦糖底', pts: Number(meritCanvas.toFixed(1)) });
+  }
+
+  // 4) Golden Centered & Symmetric Composition (黄金居中对称: 0..3.5 pts)
+  let meritFrame = 0;
+  if (sf.fillRatio >= 0.175 && sf.fillRatio <= 0.52 && sf.radialOffset <= 0.145 && symmetryScore >= 84) {
+    const sizeOpt =
+      sf.fillRatio < 0.20
+        ? clamp((sf.fillRatio - 0.175) / 0.025, 0.2, 1)
+        : sf.fillRatio > 0.44
+        ? clamp((0.54 - sf.fillRatio) / 0.10, 0.35, 1)
+        : 1.0;
+    const ctrTerm = clamp((0.15 - sf.radialOffset) / 0.10, 0.2, 1);
+    const symTerm = clamp((symmetryScore - 82) / 14, 0.2, 1);
+    meritFrame = 3.5 * (sizeOpt * 0.30 + ctrTerm * 0.35 + symTerm * 0.35);
+  }
+  if (meritFrame >= 2.1) {
+    positiveMerits.push({ id: 'golden_frame', label: '黄金居中对称', pts: Number(meritFrame.toFixed(1)) });
+  }
+
+  // 5) Pattern-Specific Advanced Barista Craftsmanship (高阶花型工艺: 0..4.5 pts)
+  let meritCraft = 0;
+  let craftLabel = '花型工艺扎实';
+  if (sf.validFeat && hasVisibleArt && dryClumpScore < 0.40) {
+    if (pattern === 'tulip') {
+      const effLayers = Math.max(sf.pairedCoarseMin, Math.round(sf.meanInnerCoarse), sf.stackedCompCount);
+      const sepTerm = clamp((sf.meanValleyDepthNorm - 0.48) / 0.28, 0, 1);
+      const cleanTop =
+        sf.collapsedTopFlame < 0.50 || (sf.stackedCompCount >= 3 && sf.meanValleyDepthNorm >= 0.72) ? 1 : 0.45;
+      const tailClean = sf.tailSeverity < 0.30 ? 1 : 0.3;
+      if (effLayers >= 4) {
+        meritCraft = 4.5 * (0.55 + 0.45 * sepTerm) * cleanTop * tailClean;
+        craftLabel = '多层立体郁金香';
+      } else if (effLayers === 3) {
+        meritCraft = 3.8 * (0.45 + 0.55 * sepTerm) * cleanTop * tailClean;
+        craftLabel = '三层立体郁金香';
+      } else if (effLayers === 2) {
+        meritCraft = 2.0 * (0.50 + 0.50 * sepTerm) * cleanTop * tailClean;
+        craftLabel = '双层清晰郁金香';
+      }
+    } else if (pattern === 'rosetta') {
+      const minSide = Math.min(sf.maxFineL, sf.maxFineR);
+      const ribTerm = clamp((minSide - 4) / 3.5, 0, 1);
+      const energyTerm = clamp((sf.vertStripeEnergy - 0.145) / 0.055, 0, 1);
+      const sepTerm = clamp((sf.meanValleyDepthNorm - 0.48) / 0.28, 0, 1);
+      const tailClean = sf.tailSeverity < 0.30 ? 1 : 0.3;
+      meritCraft = 4.5 * (ribTerm * 0.42 + energyTerm * 0.33 + sepTerm * 0.25) * tailClean;
+      craftLabel = '细腻对称树叶纹';
+    } else if (pattern === 'heart') {
+      const cleftTerm = clamp((sf.topCleftDepth - 0.055) / 0.065, 0, 1);
+      const lobeTerm = sf.upperLobeBalance != null ? clamp((sf.upperLobeBalance - 0.90) / 0.07, 0, 1) : 0.6;
+      const tipTerm = clamp((0.52 - sf.tipTaperRatio) / 0.24, 0.2, 1);
+      const sizeTerm = clamp((sf.fillRatio - 0.17) / 0.10, 0.2, 1);
+      const cleanContour = clamp((0.095 - sf.radialRipple) / 0.055, 0.25, 1);
+      const tailClean = sf.tailSeverity < 0.30 ? 1 : 0.3;
+      meritCraft =
+        4.2 * (cleftTerm * 0.30 + lobeTerm * 0.22 + tipTerm * 0.18 + sizeTerm * 0.15 + cleanContour * 0.15) * tailClean;
+      craftLabel = '饱满精致心形';
+    } else if (pattern === 'solid') {
+      // Level-1 Monk's Head caps craft at +1.4 so a plain white circle earns ~84-87 (Strong Amateur), never 96!
+      const isCleanMonk = sf.mainCircularity >= 0.72 && sf.radialRipple <= 0.035 && sf.solidity >= 0.68;
+      if (isCleanMonk) {
+        const roundTerm = clamp((sf.mainCircularity - 0.72) / 0.18, 0.3, 1);
+        meritCraft = 1.4 * roundTerm;
+        craftLabel = '圆满规整白心';
+      }
+    }
+  }
+  if (meritCraft >= (pattern === 'solid' ? 0.85 : 2.3)) {
+    positiveMerits.push({ id: 'pattern_craft', label: craftLabel, pts: Number(meritCraft.toFixed(1)) });
+  }
+
+  // Defect gate: cups with genuine primary foam/tail/washout defects cannot earn full positive merit boosts!
+  const hasSevereDefect =
+    dryClumpScore >= 0.50 ||
+    sf.macroBubbleCount >= 4 ||
+    sf.foamPitPct >= 2.2 ||
+    !hasVisibleArt ||
+    sf.fillRatio < 0.08;
+  const hasModerateFoamDefect =
+    stratifiedScore >= 0.55 ||
+    sf.macroBubbleCount >= 3 ||
+    sf.haloRatio >= 0.32 ||
+    (sf.effectiveContrastGap < 56 && sf.edgeSharpness < 0.42 && sf.cremaSatMedian < 0.44) ||
+    (sf.effectiveContrastGap < 56 && sf.cremaMedian >= 156 && isPaleWashedCrema);
+  const hasTailDefect = pattern !== 'solid' && sf.tailSeverity >= 0.45;
+  const hasGeometryDefect =
+    Math.abs(sf.offRightPattern) >= 0.12 || Math.abs(sf.offDownPattern) >= 0.16 || symmetryScore < 76;
+
+  let defectGate = 1.0;
+  if (hasSevereDefect) defectGate = 0.0;
+  else if (hasModerateFoamDefect) defectGate = 0.22;
+  else if (hasTailDefect) defectGate = 0.32;
+  else if (hasGeometryDefect) defectGate = 0.62;
+
+  const rawPositiveSum = meritSilky + meritEdge + meritCanvas + meritFrame + meritCraft;
+  const positiveBonus = Number((rawPositiveSum * defectGate).toFixed(1));
+  const filteredMerits =
+    defectGate >= 0.55
+      ? positiveMerits.map((pm) => ({ ...pm, pts: Number((pm.pts * defectGate).toFixed(1)) }))
+      : [];
+
+  // Piecewise base execution curve: preserves calibrated <66 defect scores verbatim,
+  // and maps defect-free execution [66..96] into base [66..79] so 80+ / 90+ MUST be earned via positive merits!
+  const baseScore = rawExec <= 66 ? rawExec : 66 + (rawExec - 66) * 0.433;
+  const maxTotal = pattern === 'solid' ? 87 : 96;
+  const totalScore = Math.round(clamp(baseScore + positiveBonus, 34, maxTotal));
 
   // Primary Barista Issue Decision Tree (calibrated with all 5 professional milk-foam states!)
   let issueId = 'great_next';
@@ -2880,7 +3045,7 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
     issueId = sf.offDownPattern > 0 ? 'offset_low' : 'offset_high';
   } else if (symmetryScore < 74) {
     issueId = 'tilted';
-  } else if (totalScore < 82) {
+  } else if (totalScore < 78 && minDim < 74) {
     const dims = [
       { id: dryClumpScore >= 0.45 ? 'dry_stiff' : 'collapsed_shape', v: definitionScore },
       { id: 'tilted', v: symmetryScore },
@@ -2908,8 +3073,11 @@ export function evaluateBaristaScoring(sf, targetPattern, options = {}) {
       symmetry: symmetryScore,
       centering: centeringScore,
       contrast: contrastScore,
-      texture: textureScore
+      texture: textureScore,
+      baseScore: Math.round(baseScore),
+      positiveBonus
     },
+    positiveMerits: filteredMerits,
     issueId
   };
 }
@@ -3908,7 +4076,7 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     solidity: patFeat.valid ? patFeat.solidity : 0.5
   };
 
-  const { metrics, issueId } = evaluateBaristaScoring(scoreFeatures, pattern, options);
+  const { metrics, positiveMerits, issueId } = evaluateBaristaScoring(scoreFeatures, pattern, options);
 
   const cupCenterImg = canonicalToImage(0, 0, ellipse);
   const foamCenterImg = canonicalToImage(ux * 0.91, uy * 0.91, ellipse);
@@ -3988,6 +4156,7 @@ export function analyzeImagePixels(rgba, srcW, srcH, options = {}) {
     tailSeverity: tailRes.tailSeverity,
     tailReach: tailRes.tailReach,
     hasDripDot: tailRes.hasDripDot,
+    positiveMerits,
     issueId,
     detectedPattern: autoDet.pattern,
     detectedConfidence: autoDet.confidence,

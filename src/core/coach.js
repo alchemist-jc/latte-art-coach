@@ -1,28 +1,28 @@
 import { getPatternById } from './constants.js';
 
 function getScoreVerdict(score) {
-  if (score >= 88) {
+  if (score >= 90) {
     return {
       id: 'open_great',
       label: '咖啡馆水准',
       tone: 'great',
-      cheer: '哇，这杯拉得真漂亮，花型利落干净，已经有咖啡馆里端出来的水准啦！'
+      cheer: '哇，这杯拉得真漂亮，多项正向工艺全在线，已经有咖啡馆里端出来的水准啦！'
     };
   }
-  if (score >= 78) {
+  if (score >= 80) {
     return {
       id: 'open_good',
-      label: '进步明显',
+      label: '业余高手',
       tone: 'good',
-      cheer: '嘿，这杯很稳很有型呀，一眼就能看出手感越来越好了！'
+      cheer: '嘿，这杯在业余里已经很亮眼了，拿到明确正向工艺加分，再打磨细节就能冲上咖啡馆水准！'
     };
   }
-  if (score >= 66) {
+  if (score >= 70) {
     return {
       id: 'open_steady',
-      label: '稳步上升',
+      label: '稳步合格',
       tone: 'steady',
-      cheer: '不错哦，图案大框架已经出来了，调好下面这一个小细节马上再上一档！'
+      cheer: '不错哦，基础框架已经站稳，把下面这项工艺再练精一点马上冲上 80+！'
     };
   }
   return {
@@ -234,11 +234,25 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
   }
 
   let nextCupFocus = spec.focus;
+  const earnedMeritIds = new Set((geometry.positiveMerits || []).map((pm) => pm.id));
   if (issueId === 'great_next') {
     if (pat.id === 'solid') {
-      nextCupFocus = '实心圆已经非常饱满啦！下一杯结束前抬高拉花缸往前拉一条细线，马上就能变出大爱心！';
+      nextCupFocus =
+        metrics.total >= 80
+          ? '白心基本功已经非常稳了（实心圆封顶 87 分）！下一杯结束前抬高拉花缸笔直往前拉一条细线，马上解锁 90+ 大爱心！'
+          : '实心圆已经成形无明显硬伤！下一杯把边缘推得更锐利、居中更饱满，再试着抬高收尾拉出大爱心！';
+    } else if (metrics.total < 90) {
+      if (!earnedMeritIds.has('razor_edge')) {
+        nextCupFocus = '这杯没有明显硬伤！下一杯出图时缸嘴再贴近液面 0.5 厘米并稳住流量，把花瓣边缘拉得像刀锋一样锐利，马上冲上 90+！';
+      } else if (!earnedMeritIds.has('silky_gloss')) {
+        nextCupFocus = '花型已经很稳了！下一杯把奶泡打得更细腻像镜面丝绸，打完多摇匀两圈，奶泡正向加分拉满就上咖啡馆水准！';
+      } else if (!earnedMeritIds.has('rich_canvas')) {
+        nextCupFocus = '动作已经很不错！下一杯前半段抬高细流把焦糖底色融合得更深匀，黑白高反差拉满立刻突破 90+！';
+      } else if (pat.id === 'heart') {
+        nextCupFocus = '大爱心已经达到业余高手水准啦！下一杯可以把心形推得更饱满尖锐，或者挑战叠出三层立体郁金香！';
+      }
     } else if (pat.id === 'heart') {
-      nextCupFocus = '大爱心已经拉得很稳啦！下一杯可以在出白时轻轻往前推一下再叠一层，挑战三层郁金香！';
+      nextCupFocus = '大爱心已经达到咖啡馆水准啦！下一杯可以试试出白时轻推叠层，挑战三层立体郁金香！';
     }
   } else if (issueId === 'collapsed_shape' && pat.id === 'tulip') {
     nextCupFocus = '郁金香推完第一层轻停半秒再往回退半厘米叠下一层，最后抬高缸嘴细流穿过，层次就不会糊在一起！';
@@ -247,7 +261,18 @@ export function generatePhotoCoaching({ pattern, foamFeel, metrics, geometry = {
   }
 
   let primaryTip = { ...spec.primaryTip };
-  if (issueId === 'coarse_bubbles' && (geometry.macroBubbleCount || 0) >= 2) {
+  if (issueId === 'great_next' && metrics.total < 90) {
+    primaryTip = {
+      title:
+        pat.id === 'solid'
+          ? '实心圆基本功已达业余高手，进阶花型可解锁 90+ 咖啡馆水准'
+          : '无明显硬伤 · 再补齐 1~2 项正向工艺即可跨入 90+ 咖啡馆水准',
+      detail:
+        pat.id === 'solid'
+          ? '这杯白心已经非常圆润干净，但实心圆属于第 1 关基础花型，最高封顶 87 分。下次收尾时抬高奶缸往前拉出心尖，就能挑战 90+ 咖啡馆水准！'
+          : '没有明显失误是稳稳过关的基础，想拿到 90+ 咖啡馆评分，需要在「丝滑零泡镜面、刀锋级锐利花边、高反差深焦糖底、黄金居中对称、高阶立体层次」五项正向工艺上同时发力。'
+    };
+  } else if (issueId === 'coarse_bubbles' && (geometry.macroBubbleCount || 0) >= 2) {
     primaryTip = {
       title: `油脂表面检测到约 ${geometry.macroBubbleCount} 颗明显大气泡`,
       detail: spec.primaryTip.detail

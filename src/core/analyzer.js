@@ -526,7 +526,7 @@ export function reanalyzeForPattern(record, newPattern) {
       foamFeel: record.foamFeel || 'unknown'
     });
     issueId = scored.issueId;
-    geometry = { ...record.geometry, issueId };
+    geometry = { ...record.geometry, issueId, positiveMerits: scored.positiveMerits || [] };
     if (record.type === 'video' && record.metrics?.stability != null && record.metrics?.pace != null) {
       const combinedTotal = Math.round(
         scored.metrics.total * 0.68 + record.metrics.stability * 0.17 + record.metrics.pace * 0.15
